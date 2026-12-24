@@ -1,0 +1,17 @@
+build/
+vivado/
+xsim.dir/
+.Xil/
+clockInfo.txt
+dfx_runtime.txt
+tight_setup_hold_pins.txt
+__pycache__/
+*.jou
+*.pb
+*.wdb
+*.log
+data/
+samples/
+*.str
+drawings/
+.claude/

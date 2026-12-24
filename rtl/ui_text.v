@@ -1,0 +1,63 @@
+`timescale 1ns/1ps
+// ---------------------------------------------------------------------------
+// ui_text : 組成畫面下方的兩行文字 (各 24 個半形格，第 0 格在最低位)
+//   一般:   第 1 行 = 塗鴉模式 / 算式，第 2 行 = 答案、錯誤訊息或操作提示
+//   設定:   第 1 行 = 追蹤的顏色與門檻，第 2 行 = 對焦數值 (越大越清楚)
+// ---------------------------------------------------------------------------
+module ui_text (
+    input  wire         clk,
+    input  wire         mode, setup, saving, no_sig,
+    input  wire         vis, pen, pen_btn, on_key,
+    input  wire         fresh,           // 剛下筆，還沒開始移動
+    input  wire         armed,           // 0 = 剛提筆，要先移動才能再下筆
+    input  wire         ink,             // 算術畫布上有還沒辨識的筆跡
+    input  wire [1:0]   tcol,            // 追蹤的顏色
+    input  wire [11:0]  th_bcd,
+    input  wire [15:0]  focus_bcd,
+    input  wire [191:0] expr, ans,       // 算式與答案
+    input  wire         empty,           // 還沒有算式
+    input  wire         has_ans,
+    input  wire [2:0]   msg,             // 算術模式的訊息 (見 calc_ctrl)
+    output reg  [383:0] text
+);
+    `include "glyph_ids.vh"
+    localparam [7:0] SP = {BLANK, 1'b0};
+    function [15:0] w(input [6:0] g); w = {g, 1'b1, g, 1'b0}; endfunction       // 全形字佔兩格
+    function [7:0]  d(input [3:0] v); d = {3'd0, v, 1'b0}; endfunction
+
+    // 大括號裡越右邊的字顯示在越左邊
+    reg [191:0] hint, note, l1, l2;
+    wire [6:0] tg = (tcol == 2'd0) ? C_RED : (tcol == 2'd1) ? C_GREEN : (tcol == 2'd2) ? C_BLUE : C_YELLOW;
+    always @(posedge clk) begin
+        if (no_sig)       hint <= {{12{SP}}, w(C_MIAN), w(C_HUA), w(C_JI), w(C_XIANG4), w(C_YOU), w(C_MEI)};   // 沒有相機畫面
+        else if (!vis)    hint <= {{14{SP}}, w(C_BI), w(C_SE), w(C_DAO), w(C_BU), w(C_ZHAO)};                  // 找不到色筆
+        else if (on_key)  hint <= {{14{SP}}, w(C_QU), w(C_XUAN), w(C_XIA), w(C_YI), w(C_TING)};                // 停一下選取
+        else if (mode && ink && !pen) hint <= {{14{SP}}, w(C_SHI2), w(C_BIAN), w(C_XIA), w(C_YI), w(C_DENG)}; // 等一下辨識
+        else if (pen_btn) hint <= {{12{SP}}, w(C_BI), w(C_XIA), w(C_NIU), w(C_AN), w(C_ZHU), w(C_AN)};         // 按住按鈕下筆
+        else if (fresh)   hint <= {{14{SP}}, w(mode ? C_XIE : C_HUA), w(C_HUI), w(C_JIU), w(C_DONG2), w(C_YI2)}; // 移動就會畫 / 寫
+        else if (pen)     hint <= {{14{SP}}, w(C_BI), w(C_TI), w(C_XIA), w(C_YI), w(C_TING)};                  // 停一下提筆
+        else if (armed)   hint <= {{14{SP}}, w(C_BI), w(C_XIA), w(C_XIA), w(C_YI), w(C_TING)};                 // 停一下下筆
+        else              hint <= {{10{SP}}, w(C_XIA), w(C_YI), w(C_TING), w(C_DIAN), w(C_QI3), w(C_DAO), w(C_YI2)}; // 移到起點停一下
+
+        case (msg)
+            3'd1:    note <= {{11{SP}}, w(C_XIE), w(C_CHONG), w(C_QING2), SP, w(C_DONG), w(C_BU), w(C_KANX)};  // 看不懂 請重寫
+            3'd2:    note <= {{15{SP}}, w(C_SHU4), w(C_WEI), d(4'd8), w(C_DUO), w(C_ZUI)};                     // 最多8位數
+            3'd3:    note <= {{13{SP}}, w(C_WEI), d(4'd2), w(C_DUO), w(C_ZUI), w(C_SHU4), w(C_XIAO)};          // 小數最多2位
+            3'd4:    note <= {{15{SP}}, d(4'd0), w(C_YI3), w(C_CHU), w(C_NENG), w(C_BU)};                      // 不能除以0
+            default: note <= {{16{SP}}, w(C_DA4), w(C_TAI), w(C_AN2), w(C_DA)};                                // 答案太大
+        endcase
+
+        l1 <= (mode && !empty) ? expr :
+              {{16{SP}}, w(C_SHI), w(C_MO), mode ? {w(C_SHU), w(C_SUAN)} : {w(C_YA), w(C_TU2)}};               // 算術模式 / 塗鴉模式
+        l2 <= saving                 ? {{18{SP}}, w(C_MID), w(C_SONG), w(C_CHUAN)} :                           // 傳送中
+              (mode && msg != 3'd0)  ? note :
+              (mode && has_ans)      ? ans : hint;
+        if (setup) begin
+            l1 <= {{10{SP}}, d(th_bcd[3:0]), d(th_bcd[7:4]), d(th_bcd[11:8]), w(C_KAN), w(C_MEN), SP,
+                   w(tg), w(C_ZONG), w(C_ZHUI)};                                                               // 追蹤綠 門檻096
+            l2 <= {{16{SP}}, d(focus_bcd[3:0]), d(focus_bcd[7:4]), d(focus_bcd[11:8]), d(focus_bcd[15:12]),
+                   w(C_JIAO), w(C_DUI)};                                                                       // 對焦1234
+        end
+        text <= {l2, l1};
+    end
+endmodule

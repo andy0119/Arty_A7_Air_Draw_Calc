@@ -1,0 +1,126 @@
+#!/usr/bin/env python3
+"""
+電腦端接收工具 (選用，板子不接電腦也能正常操作)
+
+  pip install pyserial numpy
+  python tools/receive.py COM4                # 塗鴉模式選「存圖」-> 存成 PNG
+  python tools/receive.py COM4 --label 7      # 算術模式一直寫 7 -> 收集成訓練樣本
+  python tools/receive.py --file putty.log    # 轉換 PuTTY 存下的紀錄 (Logging 選 All session output)，不需要 pyserial
+
+圖片存到 drawings/，樣本存到 samples/ (tools/train_digits.py 會自動拿來訓練)。
+直接接收時要先關掉 PuTTY 等佔用序列埠的程式。
+"""
+import argparse
+import os
+import struct
+import sys
+import time
+import zlib
+
+import numpy as np
+
+ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
+W, H = 320, 240
+PALETTE = np.array([(255, 255, 255), (230, 30, 30), (20, 160, 40), (40, 90, 230)], np.uint8)   # 空白 紅 綠 藍
+
+
+def write_png(path, rgb):
+    """不需要額外套件的 PNG 寫檔"""
+    h, w, _ = rgb.shape
+    raw = b''.join(b'\0' + rgb[y].tobytes() for y in range(h))
+    chunk = lambda t, d: struct.pack('>I', len(d)) + t + d + struct.pack('>I', zlib.crc32(t + d))
+    with open(path, 'wb') as f:
+        f.write(b'\x89PNG\r\n\x1a\n' + chunk(b'IHDR', struct.pack('>IIBBBBB', w, h, 8, 2, 0, 0, 0)) +
+                chunk(b'IDAT', zlib.compress(raw, 9)) + chunk(b'IEND', b''))
+
+
+def decode_drawing(data):
+    """19200 bytes -> 640x1280x3 影像 (只留畫布區 y = 40..199，放大 4 倍並把鋸齒磨平)"""
+    b = np.frombuffer(data, np.uint8)
+    px = np.stack([(b >> s) & 3 for s in (6, 4, 2, 0)], 1).reshape(H, W)[40:200]
+
+    def smooth(m, axis):                                # 沿一個方向模糊 (1 4 6 4 1)，再線性內插放大 4 倍
+        n = m.shape[axis]
+        m = sum(k * m.take(np.arange(o, n + o).clip(0, n - 1), axis) for o, k in zip(range(-2, 3), (1, 4, 6, 4, 1))) / 16
+        t = ((np.arange(4 * n) + .5) / 4 - .5).clip(0, n - 1)
+        i = np.minimum(t.astype(int), n - 2)
+        f = (t - i).reshape((-1, 1) if axis == 0 else (1, -1))
+        return m.take(i, axis) * (1 - f) + m.take(i + 1, axis) * f
+
+    w = np.stack([smooth(smooth((px == c).astype(float), 0), 1) for c in range(4)], 2) ** 6      # 每種顏色的比重
+    return (w @ PALETTE.astype(float) / w.sum(2, keepdims=True)).round().astype(np.uint8)
+
+
+def packets(read):
+    """從位元組來源取出封包: ('IMG', 19200 bytes) 或 ('DIG', 401 bytes)"""
+    buf = b''
+    while True:
+        c = read(1)
+        if not c:
+            return
+        buf = (buf + c)[-5:]
+        if buf[:2] == b'\x55\xaa' and buf[2:] in (b'IMG', b'DIG'):
+            kind, n = buf[2:].decode(), 19200 if buf[2:] == b'IMG' else 401
+            data = b''
+            while len(data) < n:
+                c = read(n - len(data))
+                if not c:
+                    return
+                data += c
+            buf = b''
+            yield kind, data
+
+
+def main():
+    sys.stdout.reconfigure(encoding='utf-8')
+    ap = argparse.ArgumentParser(description="接收 FPGA 傳來的塗鴉與數字")
+    ap.add_argument('port', nargs='?', help="序列埠，例如 COM4")
+    ap.add_argument('--file', help="改成讀取存下來的資料檔")
+    ap.add_argument('--out', default=os.path.join(ROOT, 'drawings'), help="圖片存放的資料夾")
+    ap.add_argument('--label', type=int, choices=range(10), help="目前正在寫的數字 (收集樣本用)")
+    a = ap.parse_args()
+    if a.file:
+        src = open(a.file, 'rb')
+    elif a.port:
+        try:
+            import serial
+        except ImportError:
+            sys.exit("缺少 pyserial，請先執行: pip install pyserial")
+        try:
+            src = serial.Serial(a.port, 921600)
+        except serial.SerialException as e:
+            sys.exit(f"打不開 {a.port}，請確認編號正確、沒有其他程式 (PuTTY 等) 正在使用\n{e}")
+        print("等待 FPGA 傳資料，按 Ctrl+C 結束")
+    else:
+        ap.error("請指定序列埠 (例如 COM4) 或 --file")
+    xs, count = [], 0
+    name = time.strftime('%Y%m%d_%H%M%S')
+    with src as port:
+        try:
+            for kind, data in packets(port.read):
+                if kind == 'IMG':
+                    count += 1
+                    os.makedirs(a.out, exist_ok=True)
+                    path = os.path.join(a.out, time.strftime('drawing_%Y%m%d_%H%M%S') + f'_{count}.png')
+                    write_png(path, decode_drawing(data))
+                    print("已儲存", os.path.abspath(path))
+                else:
+                    img = np.frombuffer(data[1:], np.uint8).reshape(20, 20)
+                    print('\n'.join(''.join(' .:*#'[min(4, (v + 3) // 4)] for v in r) for r in img))
+                    print("辨識結果:", data[0] & 15, "(沒把握)" if data[0] & 128 else "")
+                    if a.label is not None:
+                        xs.append(img)
+                        print(f"已收集 {len(xs)} 個 {a.label}")
+        except KeyboardInterrupt:
+            pass
+    if a.file and not count and not xs:
+        print("檔案裡沒有找到圖片")
+    if xs:
+        os.makedirs(os.path.join(ROOT, 'samples'), exist_ok=True)
+        path = os.path.join(ROOT, 'samples', f'{a.label}_{name}.npz')
+        np.savez_compressed(path, x=np.array(xs), y=np.full(len(xs), a.label))
+        print("樣本存到", os.path.abspath(path))
+
+
+if __name__ == '__main__':
+    main()

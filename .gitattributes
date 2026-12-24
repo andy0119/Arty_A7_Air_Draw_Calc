@@ -1,0 +1,6 @@
+# 文字檔一律用 LF，換電腦也不會變
+* text=auto eol=lf
+*.bit binary
+*.npz binary
+*.png binary
+*.gif binary
