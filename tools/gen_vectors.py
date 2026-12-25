@@ -2,11 +2,12 @@
 """
 產生 sim/tb_recog.v 的測試資料：筆畫 -> 用和硬體完全相同的整數運算算出 20x20 影像與辨識結果。
 
-  python tools/gen_vectors.py <輸出資料夾> [個數] [亂數種子]
+  python tools/gen_vectors.py <輸出資料夾> [個數] [亂數種子] [lead]      lead = 每個字前面都多一條移到起筆點的線
 
 vec.hex 每行 32 bit:  筆畫 = {4'h1, 起點 x[8:0], 起點 y[7:0], ...} 太寬，所以拆成多個字:
   00000001 x0 y0 x1 y1   畫一條線
   00000002 <400 個值> <digit> <ok> <tiny> <第一名與第二名的分數差> <flat>   辨識並比對
+  00000003               到目前為止畫的線做記號 (可能只是移到起筆點的路徑)
   00000000   結束
 """
 import os
@@ -53,14 +54,19 @@ def prep(cv):
     return out, s, 2 * (x1 - x0 + 1) >= 3 * (y1 - y0 + 1)
 
 
+def score(m, im):
+    d, gap = T.decide(T.infer(m, im.reshape(1, T.N_IN)))
+    return int(d[0]), int(gap[0])
+
+
 def main():
     d, n, seed = sys.argv[1], int(sys.argv[2]) if len(sys.argv) > 2 else 10, int(sys.argv[3]) if len(sys.argv) > 3 else 1
     os.makedirs(d, exist_ok=True)
     m = dict(np.load(os.path.join(T.ROOT, 'tools', 'model.npz')))
-    g = np.random.default_rng(seed)
+    g, leads = np.random.default_rng(seed), 'lead' in sys.argv
     W, stat = [], []
     for k in range(n):
-        cv = np.zeros((240, 320), int)
+        cv, mk = np.zeros((2, 240, 320), int)               # 筆跡、做過記號的線
         digit = (k + seed) % 10
         if k == n - 1:                                      # 最後一個: 故意只點一小點
             st = [np.array([[160, 120], [163, 121]])]
@@ -70,18 +76,31 @@ def main():
             st = [s.astype(int) for s in T.make_strokes(digit, g)]
             if k % 4 == 3:                                  # 貼到畫布邊緣
                 st = [np.stack([(s[:, 0] - 150).clip(0, 319), s[:, 1]], 1) for s in st]
+        if leads and k < n - 1:
+            p = q = st[0][0]
+            while np.abs(p - q).max() < 40:
+                q = np.array([g.integers(20, 300), g.integers(45, 195)])
+            c = [int(v) for v in (*q, *p)]
+            stamp_line(mk, *c, T.R)
+            W += [1] + c + [3]
         for s in st:
             for a, b in zip(s[:-1], s[1:]):
                 c = [int(a[0]), int(a[1]), int(b[0]), int(b[1])]
                 stamp_line(cv, *c, T.R)
                 W += [1] + c
-        im, side, flat = prep(cv)
-        z = T.infer(m, im.reshape(1, T.N_IN))
-        y, gap = T.decide(z)
+        im, side, flat = prep(cv | mk)
+        y, gap = score(m, im)
+        used = False
+        if mk.any():                                        # 不看做過記號的線，再辨識一次
+            im2, side2, _ = prep(cv)
+            y2, gap2 = score(m, im2) if side2 >= 24 else (0, 0)
+            used = gap2 > gap + (gap >> 2) and not (y2 == 1 and gap >= int(m['thr']))
+            if used:
+                y, gap = y2, gap2
         tiny = side < 24
-        ok = int(gap[0]) >= int(m['thr']) and not tiny
-        W += [2] + im.ravel().tolist() + [int(y[0]), int(ok), int(tiny), int(gap[0]), int(flat)]
-        stat.append((digit, int(y[0]), ok, tiny))
+        ok = gap >= int(m['thr']) and not tiny
+        W += [2] + im.ravel().tolist() + [y, int(ok), int(tiny), gap, int(flat)]
+        stat.append((digit, y, ok, tiny, used))
     W.append(0)
     with open(os.path.join(d, 'vec.hex'), 'w', newline='\n') as f:
         f.write('\n'.join(f'{v:08X}' for v in W) + '\n')

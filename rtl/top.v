@@ -191,7 +191,7 @@ module top #(
 
     // ------------------------------------------------------------------ 操作介面
     wire        mode, vis, pen, draw, st_end, st_drop, key_v, key_back, key_clr, save_req, recog_req, recog_last;
-    wire        ink, eng_busy, calc_busy, saving, pend, fresh, armed, stuck;
+    wire        ink, body, eng_busy, calc_busy, saving, pend, fresh, armed, stuck, st_lead;
     wire [1:0]  color, size;
     wire [2:0]  key;
     wire [3:0]  hold_r, cell_id;
@@ -202,19 +202,19 @@ module top #(
     ui_ctrl #(.MS_CYC(MS_CYC)) u_ui (
         .clk(clk), .rst(rst), .fr(fr_d[3]), .det_v(dv), .det_x(det_x), .det_y(det_y), .no_sig(no_sig),
         .press(press), .btn0(held[0]), .pen_btn(sw_s[0]), .setup(setup),
-        .lock(calc_busy || saving || eng_busy), .saving(saving), .ink(ink),
+        .lock(calc_busy || saving || eng_busy), .saving(saving), .ink(ink), .body(body),
         .mode(mode), .color(color), .size(size), .vis(vis), .cur_x(cur_x), .cur_y(cur_y), .pen(pen),
         .fresh(fresh), .armed(armed), .stuck(stuck), .hold_r(hold_r), .cell_id(cell_id), .prog(prog),
-        .draw(draw), .dx0(dx0), .dx1(dx1), .dy0(dy0), .dy1(dy1), .st_end(st_end), .st_drop(st_drop), .pend(pend),
+        .draw(draw), .dx0(dx0), .dx1(dx1), .dy0(dy0), .dy1(dy1), .st_end(st_end), .st_lead(st_lead), .st_drop(st_drop), .pend(pend),
         .key_v(key_v), .key(key), .key_back(key_back), .key_clr(key_clr),
         .save_req(save_req), .recog_req(recog_req), .recog_last(recog_last));
 
     // ------------------------------------------------------------------ 筆刷引擎、兩張畫布、目前這一筆的暫存層
-    wire        calc_clr, eng_we, eng_we_clr, cur_we, cur_d, cur_qa, cur_qb;
+    wire        calc_clr, eng_we, eng_we_clr, eng_lead, cur_we, cur_d, cur_qa, cur_qb, mark, rec_skip;
     wire        doodle_clr = key_clr && !mode;
     wire [16:0] eng_addr, cur_addr, rec_addr, dump_addr, ink_addr;
-    wire [8:0]  bx0, bx1;
-    wire [7:0]  by0, by1;
+    wire [8:0]  bx0, bx1, mx0, mx1;
+    wire [7:0]  by0, by1, my0, my1;
     reg  [1:0]  tgt;                               // 寫入目標: bit0 塗鴉、bit1 算術 (重置時兩張都清)
     reg  [1:0]  dval = 2'd0;                       // 這一筆的顏色: 1 紅 2 綠 3 藍，橡皮擦 = 0
     always @(posedge clk) begin
@@ -233,24 +233,24 @@ module top #(
 
     pen_draw u_pen (
         .clk(clk), .rst(rst), .start(draw), .x0(dx0), .x1(dx1), .y0(dy0), .y1(dy1), .r(rad),
-        .commit(st_end), .cancel(st_drop),
+        .commit(st_end), .lead(st_lead), .cancel(st_drop),
         .clr_req(calc_clr || doodle_clr), .track(tgt[1]), .busy(eng_busy),
         .cur_we(cur_we), .cur_d(cur_d), .cur_a(cur_addr), .cur_q(cur_qa),
-        .cv_we(eng_we), .cv_clr(eng_we_clr), .cv_a(eng_addr),
-        .ink(ink), .bx0(bx0), .bx1(bx1), .by0(by0), .by1(by1));
+        .cv_we(eng_we), .cv_clr(eng_we_clr), .cv_lead(eng_lead), .cv_a(eng_addr),
+        .ink(ink), .bx0(bx0), .bx1(bx1), .by0(by0), .by1(by1),
+        .mark(mark), .body(body), .mx0(mx0), .mx1(mx1), .my0(my0), .my1(my1));
 
     ink_mem #(.W(1)) u_cur (
         .clka(clk), .wea(cur_we), .addra(cur_addr), .dina(cur_d), .douta(cur_qa),
         .clkb(clk_pix), .addrb(ink_addr), .doutb(cur_qb));
-    wire [1:0] dd_qa, dd_qb;
-    wire       ca_qa, ca_qb;
+    wire [1:0] dd_qa, dd_qb, ca_qa, ca_qb;         // 算術畫布: bit0 有筆跡，bit1 可能只是移到起筆點的路徑
     ink_mem #(.W(2)) u_doodle (
         .clka(clk), .wea(eng_we && tgt[0]), .addra(eng_busy ? eng_addr : dump_addr),
         .dina(eng_we_clr ? 2'd0 : dval), .douta(dd_qa),
         .clkb(clk_pix), .addrb(ink_addr), .doutb(dd_qb));
-    ink_mem #(.W(1)) u_calc_ink (
+    ink_mem #(.W(2)) u_calc_ink (
         .clka(clk), .wea(eng_we && tgt[1]), .addra(eng_busy ? eng_addr : rec_addr),
-        .dina(~eng_we_clr), .douta(ca_qa),
+        .dina(eng_we_clr ? 2'd0 : {eng_lead, 1'b1}), .douta(ca_qa),
         .clkb(clk_pix), .addrb(ink_addr), .doutb(ca_qb));
 
     // ------------------------------------------------------------------ 數字辨識與計算
@@ -262,8 +262,9 @@ module top #(
     wire [191:0] expr, ans;
     digit_recog u_rec (
         .clk(clk), .rst(rst), .start(rec_start), .strict(rec_try), .bx0(bx0), .bx1(bx1), .by0(by0), .by1(by1),
+        .part(mark && body), .mx0(mx0), .mx1(mx1), .my0(my0), .my1(my1), .skip(rec_skip),
         .busy(), .done(rec_done), .ok(rec_ok), .tiny(rec_small), .flat(rec_flat), .digit(rec_digit),
-        .ink_addr(rec_addr), .ink_q(ca_qa), .img_ra(img_addr), .img_q(img_q));
+        .ink_addr(rec_addr), .ink_q(ca_qa[0] && !(rec_skip && ca_qa[1])), .img_ra(img_addr), .img_q(img_q));
     calc_ctrl u_calc (
         .clk(clk), .rst(rst), .recog_req(recog_req), .recog_last(recog_last), .key_v(key_v), .key(key),
         .key_back(key_back), .key_clr(key_clr && mode), .ink(ink), .eng_busy(eng_busy),
@@ -319,7 +320,7 @@ module top #(
     wire        de, hs, vs;
     screen #(.UW(UW)) u_scr (
         .clk(clk_pix), .rst(hrst_sh[3]), .ui_in(ui_bus), .ui_req(ui_req), .no_sig(no_sig),
-        .cam_x(cam_x), .cam_y(cam_y), .cam_rgb(cam_rgb), .ink_addr(ink_addr), .draw_q(dd_qb), .calc_q(ca_qb), .cur_q(cur_qb),
+        .cam_x(cam_x), .cam_y(cam_y), .cam_rgb(cam_rgb), .ink_addr(ink_addr), .draw_q(dd_qb), .calc_q(ca_qb[0]), .cur_q(cur_qb),
         .rgb(rgb), .de(de), .hs(hs), .vs(vs));
     hdmi_phy u_phy (.clk_pix(clk_pix), .clk_ser(clk_ser), .rgb(rgb), .de(de), .hs(hs), .vs(vs),
                     .swap(HDMI_SWAP), .jb(jb));

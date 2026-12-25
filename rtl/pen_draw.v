@@ -3,8 +3,9 @@
 // pen_draw : 筆刷引擎
 //   start : 從 (x0,y0) 到 (x1,y1) 用 Bresenham 走線，每一點蓋一個半徑 r 的圓，先畫在「目前這一筆」的暫存層
 //   commit: 一筆畫完，把暫存層併入畫布；cancel: 放棄這一筆。兩者都會清空暫存層
+//           lead = 1 時這一段可能只是移到起筆點的路徑，寫入畫布時每一點都做記號 (cv_lead)
 //   clr_req: 把畫布與暫存層填 0。以上三種在引擎忙碌時會先記著
-//   只畫在畫布範圍 y = 40..199 內；ink / b* 為算術畫布上是否有筆跡與其外框
+//   只畫在畫布範圍 y = 40..199 內；ink / b* 為算術畫布上是否有筆跡與其外框，mark = 有做過記號的，body / m* = 沒有記號的部分
 // ---------------------------------------------------------------------------
 module pen_draw (
     input  wire        clk,
@@ -14,6 +15,7 @@ module pen_draw (
     input  wire [7:0]  y0, y1,
     input  wire [3:0]  r,
     input  wire        commit,
+    input  wire        lead,
     input  wire        cancel,
     input  wire        clr_req,
     input  wire        track,        // 1 = 畫的是算術畫布，要更新 ink 與外框
@@ -24,14 +26,18 @@ module pen_draw (
     input  wire        cur_q,
     // 畫布
     output reg         cv_we, cv_clr,     // cv_clr = 1: 這次寫入的是 0
+    output reg         cv_lead,
     output reg  [16:0] cv_a,
     output reg         ink,
     output reg  [8:0]  bx0, bx1,
-    output reg  [7:0]  by0, by1
+    output reg  [7:0]  by0, by1,
+    output reg         mark, body,
+    output reg  [8:0]  mx0, mx1,
+    output reg  [7:0]  my0, my1
 );
     localparam S_IDLE = 3'd0, S_STAMP = 3'd1, S_STEP = 3'd2, S_CLR = 3'd3, S_MERGE = 3'd4, S_WAIT = 3'd5, S_WIPE = 3'd6;
     reg [2:0] st;
-    reg       clr_p, com_p, can_p;       // 等待執行的要求
+    reg       clr_p, com_p, can_p, lead_p;       // 等待執行的要求
     reg signed [10:0] x, y, ex, ey, dx, dy, err;
     reg               sx, sy;            // 1 = 遞增
     reg signed [5:0]  ox, oy;
@@ -62,12 +68,13 @@ module pen_draw (
         if (rst) begin
             st <= S_IDLE; clr_p <= 1'b1; com_p <= 1'b0; can_p <= 1'b0; p1 <= 1'b0; p2 <= 1'b0; mv <= 2'd0; wt <= 3'd0;
             cur_we <= 1'b0; cur_d <= 1'b0; cur_a <= 17'd0; cv_we <= 1'b0; cv_clr <= 1'b0; cv_a <= 17'd0; a_end <= 17'd0;
-            ink <= 1'b0; bx0 <= 9'd511; bx1 <= 9'd0; by0 <= 8'd255; by1 <= 8'd0;
+            ink <= 1'b0; bx0 <= 9'd511; bx1 <= 9'd0; by0 <= 8'd255; by1 <= 8'd0; lead_p <= 1'b0; cv_lead <= 1'b0;
+            mark <= 1'b0; body <= 1'b0; mx0 <= 9'd511; mx1 <= 9'd0; my0 <= 8'd255; my1 <= 8'd0;
             has <= 1'b0; sx0 <= 9'd511; sx1 <= 9'd0; sy0 <= 8'd255; sy1 <= 8'd0;
         end else begin
             p1 <= 1'b0; cur_we <= 1'b0; cv_we <= 1'b0; cv_clr <= 1'b0;
             if (clr_req) clr_p <= 1'b1;
-            if (commit)  com_p <= 1'b1;
+            if (commit)  begin com_p <= 1'b1; lead_p <= lead; end
             if (cancel)  can_p <= 1'b1;
 
             // 圓形判斷 -> 位址
@@ -91,7 +98,7 @@ module pen_draw (
                         st <= S_CLR; clr_p <= 1'b0;
                         cur_we <= 1'b1; cur_d <= 1'b0; cur_a <= 17'd0; cv_we <= 1'b1; cv_clr <= 1'b1; cv_a <= 17'd0;
                     end else if (com_p || can_p) begin
-                        com_p <= 1'b0; can_p <= 1'b0;
+                        com_p <= 1'b0; can_p <= 1'b0; cv_lead <= lead_p;
                         cur_a <= row(sy0); a_end <= row(sy1) + 17'd319;
                         if (has) begin
                             st <= can_p ? S_WIPE : S_MERGE;
@@ -102,6 +109,14 @@ module pen_draw (
                                 if (sx1 > bx1) bx1 <= sx1;
                                 if (sy0 < by0) by0 <= sy0;
                                 if (sy1 > by1) by1 <= sy1;
+                                if (lead_p) mark <= 1'b1;
+                                else begin
+                                    body <= 1'b1;
+                                    if (sx0 < mx0) mx0 <= sx0;
+                                    if (sx1 > mx1) mx1 <= sx1;
+                                    if (sy0 < my0) my0 <= sy0;
+                                    if (sy1 > my1) my1 <= sy1;
+                                end
                             end
                         end
                     end else if (start) begin
@@ -134,7 +149,10 @@ module pen_draw (
                 S_CLR:
                     if (cur_a == 17'd76799) begin
                         st <= S_IDLE; has <= 1'b0; sx0 <= 9'd511; sx1 <= 9'd0; sy0 <= 8'd255; sy1 <= 8'd0;
-                        if (track) begin ink <= 1'b0; bx0 <= 9'd511; bx1 <= 9'd0; by0 <= 8'd255; by1 <= 8'd0; end
+                        if (track) begin
+                            ink <= 1'b0; bx0 <= 9'd511; bx1 <= 9'd0; by0 <= 8'd255; by1 <= 8'd0;
+                            mark <= 1'b0; body <= 1'b0; mx0 <= 9'd511; mx1 <= 9'd0; my0 <= 8'd255; my1 <= 8'd0;
+                        end
                     end else begin
                         cur_we <= 1'b1; cur_d <= 1'b0; cur_a <= cur_a + 17'd1;
                         cv_we <= 1'b1; cv_clr <= 1'b1; cv_a <= cur_a + 17'd1;

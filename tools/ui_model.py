@@ -19,19 +19,20 @@ import numpy as np
 import train_digits as T
 
 FRAME = 1000 / 15                                               # 一個相機影格 (毫秒)
-STILL, NEXT, RISE, SLIP = 12, 8, 24, 4                          # 點、點、點、影格 (意義見 rtl/ui_ctrl.v)
-DOWN, READY, UP = 400, 1500, 700                                # 停多久下筆、下筆後等多久、停多久提筆 (毫秒)
+STILL, NEXT, RISE, SKEW, SLIP = 12, 8, 24, 16, 4                # 點、點、點、點、影格 (意義見 rtl/ui_ctrl.v)
+DOWN, READY, UP, UPM = 370, 1500, 700, 1000                     # 停多久下筆、下筆後等多久、停多久提筆、做過記號時停多久提筆 (毫秒)
 TRY1, TRY2, TRY2N = 1400, 1000, 1500                            # 提筆後多久第一次辨識，沒把握時再等多久 (毫秒)
+LATE = 1                                                        # 電路數完最後 1 毫秒才動作，剛好是影格時間的整數倍時會晚一個影格
 NET = dict(np.load(os.path.join(T.ROOT, 'tools', 'model.npz')))
 
 
 class Model:
     def __init__(self):
         self.fx = self.ax = None                                # 游標 (1/4 像素)、停留基準點
-        self.pen = self.first = self.nudge = self.moving = self.tried = self.just = self.steps = 0
+        self.pen = self.first = self.nudge = self.moving = self.tried = self.just = self.steps = self.marked = 0
         self.armed, self.cell, self.f = 1, 15, 0
         self.hold = self.idle = self.dwell = 0.
-        self.canvas, self.line = [], []                         # 寫好的筆畫、正在寫的這一筆
+        self.leads, self.canvas, self.line = [], [], []         # 可能只是移動路徑的線、寫好的筆畫、正在寫的這一筆
         self.expr, self.msg = '', 0
 
     def clear(self):
@@ -39,41 +40,64 @@ class Model:
         self.erase()
 
     def erase(self):
-        self.canvas, self.tried, self.idle = [], 0, 0.
+        self.leads, self.canvas, self.tried, self.idle = [], [], 0, 0.
         if self.nudge:                                          # 只移動了一點點: 當作沒有移動過
             self.pen = self.nudge = self.armed = self.first = 0
             self.hold, (self.ax, self.ay) = 0., self.c
 
     def start(self):
-        self.at = self.org = self.c
-        self.line, self.x, self.y = [], [self.c[0]] * 2, [self.c[1]] * 2
+        self.at, self.line = self.c, []
+        self.origin()
+
+    def origin(self):
+        """從這裡開始計算走過的範圍: x、y、x+y、x-y"""
+        self.org = self.four()
+        self.box = [[v, v] for v in self.org]
+
+    def four(self):
+        return self.c[0], self.c[1], self.c[0] + self.c[1], self.c[0] - self.c[1]
 
     def lift(self, drop):
-        if self.line and not drop:
+        if len(self.line) > 1 and not drop:
             self.canvas.append(self.line)
-        self.pen, self.line = 0, []
+        self.pen, self.line, self.marked = 0, [], 0
 
     def travel(self):
         """一路往上的直線 = 移到起筆點的路徑，不是筆畫"""
-        (ox, oy), (cx, cy) = self.org, self.c
-        lo, hi = min(ox, cx), max(ox, cx)
-        return (not self.canvas and oy >= cy + RISE and 4 * (oy - cy) >= hi - lo and self.x[0] + STILL >= lo and
-                self.x[1] <= hi + STILL and self.y[0] + STILL >= cy and self.y[1] <= oy + STILL)
+        (ox, oy), (cx, cy) = self.org[:2], self.c
+        return not self.canvas and not self.leads and oy >= cy + RISE and 4 * (oy - cy) >= abs(cx - ox) and self.inside(STILL)
 
-    def recognise(self):
-        st = [np.array(s, float) for s in self.canvas]
+    def inside(self, *tol):
+        return all(b[0] + k >= min(o, c) and b[1] <= max(o, c) + k for b, o, c, k in zip(self.box, self.org, self.four(), tol * 2))
+
+    def maybe(self):
+        """任何方向的直線: 可能是移到起筆點的路徑，也可能是數字的一部分"""
+        far = max(abs(self.c[0] - self.org[0]), abs(self.c[1] - self.org[1])) >= RISE
+        return not self.canvas and far and self.inside(STILL, STILL, SKEW, SKEW)
+
+    @staticmethod
+    def look(strokes):
+        """辨識一次，回傳 (寬, 高, 數字, 把握)"""
+        st = [np.array(s, float) for s in strokes]
         a = np.vstack(st)
         lo, hi = a.min(0) - T.R, a.max(0) + T.R
-        w, h = hi[0] - lo[0] + 1, min(hi[1], T.CLIP_Y[1]) - max(lo[1], T.CLIP_Y[0]) + 1
         d, gap = T.decide(T.infer(NET, T.render(st).reshape(1, -1)))
+        return hi[0] - lo[0] + 1, min(hi[1], T.CLIP_Y[1]) - max(lo[1], T.CLIP_Y[0]) + 1, d[0], gap[0]
+
+    def recognise(self):
+        w, h, d, gap = self.look(self.leads + self.canvas)
+        if self.leads and self.canvas:                          # 不看移動路徑時更有把握，就採用
+            w2, h2, d2, gap2 = self.look(self.canvas)
+            if max(w2, h2) >= 24 and gap2 > gap + gap // 4 and not (d2 == 1 and gap >= NET['thr']):
+                d, gap = d2, gap2
         self.msg = 0
         if max(w, h) < 24:                                      # 不小心點到
             self.erase()
-        elif gap[0] >= NET['thr'] * (1 if self.tried else 3):
-            self.expr, self.just = self.expr + str(d[0]), 1
+        elif gap >= NET['thr'] * (1 if self.tried else 3):
+            self.expr, self.just = self.expr + str(d), 1
             self.erase()
         elif not self.tried:                                    # 可能還沒寫完: 留著筆跡再等等看
-            self.tried, self.idle = 1, 0.
+            self.tried = 1
         else:
             self.msg = 0 if self.just and 2 * w >= 3 * h else 1
             self.erase()
@@ -108,7 +132,7 @@ class Model:
             elif self.line or lx > STILL or ly > STILL:
                 self.line += [self.c] if self.line else [self.at, self.c]
                 self.at, self.idle, self.tried = self.c, 0., 0
-            self.x, self.y = [min(self.x[0], cx), max(self.x[1], cx)], [min(self.y[0], cy), max(self.y[1], cy)]
+            self.box = [[min(b[0], v), max(b[1], v)] for b, v in zip(self.box, self.four())]
             if not self.first and not top and not bot:
                 self.steps += 1
 
@@ -120,8 +144,9 @@ class Model:
         else:
             d = 999 if self.ax is None else max(abs(cx - self.ax), abs(cy - self.ay))
             if d > STILL:
+                self.marked = 0
                 self.ax, self.ay, self.hold, self.armed, self.first, self.nudge = cx, cy, 0., 1, 0, 0
-            elif d > NEXT and self.canvas and not self.armed:
+            elif d > NEXT and (self.canvas or self.leads) and not self.armed:
                 self.armed = self.nudge = 1
             elif not self.armed:
                 if self.f % SLIP == 0:
@@ -134,13 +159,20 @@ class Model:
         if moving and not self.moving:
             self.idle = 0.
         self.moving = moving
+        left = FRAME                                            # 提筆或下筆之後，這個影格剩下的時間
         if self.armed and inside:
             self.hold += FRAME
-            limit = DOWN if not self.pen else READY if self.first else UP
-            if self.pen and not self.first and self.hold >= DOWN and self.travel():
-                self.first, self.hold, self.steps, self.ax, self.ay = 1, 0., 0, cx, cy      # 丟掉這一筆，從這裡重新下筆
+            limit = (DOWN if not self.pen else READY if self.first else UPM if self.marked else UP) + LATE
+            over = self.hold - DOWN - LATE
+            if self.pen and not self.first and over >= 0 and self.travel():
+                self.first, self.hold, self.steps, self.ax, self.ay = 1, min(over, FRAME), 0, cx, cy      # 丟掉這一筆，從這裡重新下筆
                 self.start()
+            elif self.pen and not self.first and 0 <= over < FRAME and self.maybe():
+                self.leads, self.line = self.leads + [self.line], [self.at]                 # 做記號，從這裡繼續寫
+                self.origin()
+                self.marked = 1
             elif self.hold >= limit:
+                left = self.hold - limit
                 self.ax, self.ay = cx, cy
                 if self.pen:
                     self.lift(False)
@@ -148,17 +180,19 @@ class Model:
                     self.first = self.nudge = self.armed = 0
                 else:
                     self.pen = self.first = 1
-                    self.hold, self.steps = self.hold - limit, 0
+                    self.hold, self.steps = left, 0
                     self.start()
-        if self.canvas and not self.line:
+        if (self.canvas or self.leads) and not self.line:
             if self.nudge:
-                run = not self.pen or self.first
+                run = left if not self.pen or self.first else 0
+            elif self.pen:
+                run = min(FRAME, self.hold - 700) if self.first else 0
             else:
-                run = self.first and self.hold >= 700 if self.pen else self.hold == 0
-            if run:
-                self.idle += FRAME
-            if self.idle >= ((TRY2N if self.nudge else TRY2) if self.tried else TRY1) and (not self.pen or self.nudge):
-                self.idle = 0.
+                run = left if self.hold == 0 else 0
+            self.idle += max(run, 0)
+            wait = ((TRY2N if self.nudge else TRY2) if self.tried else TRY1) + LATE
+            if self.idle >= wait and (not self.pen or self.nudge):
+                self.idle -= wait
                 self.recognise()
 
 

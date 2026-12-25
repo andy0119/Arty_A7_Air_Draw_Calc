@@ -2,7 +2,7 @@
 """
 產生 sim/tb_ui.v 的操作劇本：一支色筆在空中移動，寫數字、停在按鈕上選取、按板上的按鍵。
 
-  python tools/gen_play.py <calc|fast|rest|edge|btn|edit|doodle|undo|save> <輸出資料夾> [亂數種子] [手抖程度 0-3] [每幾格存一次畫面]
+  python tools/gen_play.py <calc|fast|rest|lead|edge|btn|edit|doodle|undo|save> <輸出資料夾> [亂數種子] [手抖程度 0-3] [每幾格存一次畫面]
 
 play.hex 每行一個 32 bit 數值，每個指令後面接固定個數的參數:
   1 x y        一個相機影格，色筆在畫面座標 (x, y) (640x480)
@@ -101,7 +101,7 @@ class Play:
                 self.at(*q)
             self.stay(1.1 if not self.react else 1.7)
 
-    def digit(self, d, seed=None, x=None, wait=.5, after=2.1):
+    def digit(self, d, seed=None, x=None, wait=.5, after=2.1, via=None):
         g = np.random.default_rng(seed) if seed is not None else self.g
         while True:
             st = T.make_strokes(d, g)
@@ -109,6 +109,8 @@ class Play:
             if np.ptp(c[:, 1]) > 60 and c[:, 1].max() < 192 and c[:, 1].min() > 48:
                 break
         dx = 0 if x is None else x - c[:, 0].mean()
+        if via:                                                    # 先在起筆點旁邊停頓 (不小心下筆)
+            self.go(*(st[0][0] + (dx, 0) + via) * 2); self.stay(.8)
         self.strokes([s + (dx, 0) for s in st], wait)
         self.stay(after)                                           # 寫完停著不動，等自動辨識 (沒把握時會多等 1 秒)
 
@@ -154,6 +156,14 @@ def rest(p):
         while np.abs(a - p.p).max() < 80: a = np.array([p.g.uniform(180, 460), p.g.uniform(340, 375)])
         p.go(*a); p.stay(.8); p.w += [9, 0x20, 0x20]
         p.digit(d); s += str(d); p.check(1, s)
+
+
+def lead(p):
+    """寫字前先在起筆點的左邊、右邊或斜上方停頓 (不小心下筆)，再移過去寫: 多出來的線會留著，但不能影響辨識"""
+    p.button(3); p.stay(.3)
+    p.react, s = 0, ''
+    for d, via in ((3, (-75, 0)), (8, (70, -8)), (2, (80, 6)), (9, (-80, 8)), (7, (-60, -10))):
+        p.digit(d, wait=.15, via=via); s += str(d); p.check(1, s)
 
 
 def edge(p):
@@ -244,7 +254,7 @@ def main():
     shots = int(sys.argv[5]) if len(sys.argv) > 5 else 0
     os.makedirs(out, exist_ok=True)
     p = Play(seed, shake, shots)
-    {'calc': calc, 'fast': fast, 'rest': rest, 'edge': edge, 'btn': btn, 'edit': edit, 'doodle': doodle, 'undo': undo, 'save': save}[name](p)
+    {'calc': calc, 'fast': fast, 'rest': rest, 'lead': lead, 'edge': edge, 'btn': btn, 'edit': edit, 'doodle': doodle, 'undo': undo, 'save': save}[name](p)
     p.save(os.path.join(out, 'play.hex'))
 
 

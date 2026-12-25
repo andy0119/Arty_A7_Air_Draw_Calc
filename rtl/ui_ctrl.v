@@ -10,10 +10,12 @@
 //  下筆方式
 //    pen_btn = 0 (空中): 在畫布上停住 0.4 秒 -> 下筆；畫完停住 0.7 秒、遮住筆尖或離開畫布 -> 提筆
 //                        剛下筆還沒移動時等 1.5 秒才提筆，讓人看到「已下筆」之後來得及開始畫
-//                        也可以按 BTN0 立即下筆 / 提筆，這樣畫的線都會留著，沒有下面兩種自動丟掉的規則
+//                        也可以按 BTN0 立即下筆 / 提筆，這樣畫的線都會留著，沒有下面這些自動判斷
 //                        下筆後開始移動，0.8 秒內就移進工具列 = 只是路過，這一筆會被丟掉
 //                        算術模式的第一筆如果是一路往上的直線，就是休息之後移到起筆點的路徑 (數字不會這樣寫)，
-//                        停住 0.4 秒就丟掉並重新下筆，和沒有不小心下筆時一樣
+//                        停住 0.4 秒就丟掉並重新下筆，和沒有不小心下筆時一樣。其他方向的直線可能是數字的一部分，
+//                        所以只做記號 (st_lead) 並繼續寫，由 digit_recog 比較有沒有那一段哪個比較像數字；
+//                        這時要停住 1 秒才提筆，讓剛移到起筆點的人來得及開始寫
 //                        畫到一半抖出畫布邊緣 12 點以內不算離開，筆劃不會中斷 (在按鈕上停 0.25 秒就算離開)
 //    pen_btn = 1 (按鈕): 按住 BTN0 才畫，放開就提筆
 //  算術模式提筆後過 1 ~ 1.4 秒 -> recog_req，先試著辨識；沒把握可能是還沒寫完，再等 1 秒才下結論
@@ -38,6 +40,7 @@ module ui_ctrl #(
     input  wire        lock,           // 辨識 / 清除 / 傳圖中: 暫停畫圖與選取
     input  wire        saving,         // 傳圖中: 不能清除
     input  wire        ink,            // 算術畫布上有筆跡
+    input  wire        body,           // 算術畫布上有沒做記號的筆跡
     // 狀態
     output reg         mode,           // 0 塗鴉, 1 算術
     output reg  [1:0]  color,          // 0 紅 1 綠 2 藍 3 橡皮擦
@@ -57,6 +60,7 @@ module ui_ctrl #(
     output reg  [8:0]  dx0, dx1,
     output reg  [7:0]  dy0, dy1,
     output reg         st_end,         // 把暫存層的這一筆併入畫布
+    output reg         st_lead,        // 和 st_end 同時: 做記號，這一段可能只是移到起筆點的路徑
     output reg         st_drop,        // 丟掉暫存層的這一筆
     output reg         pend,           // 1 = 有一筆可以復原
     // 事件 (單一週期脈波)
@@ -178,14 +182,17 @@ module ui_ctrl #(
     //   提筆後 (armed = 0) 要離開超過 STILL 點才能再下筆。算術畫布上有筆跡時，下一筆的起點常常就在旁邊，超過 NEXT 點就可以；
     //   但這麼短的距離也可能只是手抖 (nudge = 1)，所以辨識的計時照常，認出數字後就當作沒有移動過
     //   手會慢慢飄移，所以提筆後基準點每 4 個影格往現在的位置移動 1 點 (每秒 3.75 點)，只有真的移動才會離開
+    //   下筆的 0.4 秒其實是 370 毫秒: 相機 6 個影格是 400 毫秒，剛好相等時會因為影格率的微小誤差多等一個影格
     localparam [9:0] STILL = 10'd12, NEXT = 10'd8;
+    localparam [10:0] DOWN = 11'd369;
     reg  [8:0] ax;
     reg  [7:0] ay;
     reg  [10:0] hold;
-    reg        mode_d, first, drop, stop, nudge, ink_d;
+    reg        mode_d, first, drop, lead, stop, nudge, ink_d;
     reg        manual;                         // 1 = 這一筆是按 BTN0 下筆的
-    wire       travel;
-    wire [10:0] limit = !pen ? 11'd399 : first ? 11'd1499 : 11'd699;
+    reg        marked;                         // 1 = 剛做過記號，還停在那裡
+    wire       travel, maybe;
+    wire [10:0] limit = !pen ? DOWN : first ? 11'd1499 : marked ? 11'd999 : 11'd699;
     wire [9:0] mx = (cx >= ax) ? {1'b0, cx} - {1'b0, ax} : {1'b0, ax} - {1'b0, cx};
     wire [8:0] my = (cy >= ay) ? {1'b0, cy} - {1'b0, ay} : {1'b0, ay} - {1'b0, cy};
     reg        away, away_n, upd2;             // 移動量先比好存起來，下一個時脈再用，時序比較寬鬆
@@ -196,10 +203,11 @@ module ui_ctrl #(
         upd2 <= upd && !press[0];
     end
     assign fresh  = pen && first;
-    assign hold_r = pen_btn ? 4'd0 : !pen ? hold[8:5] : first ? hold[10:7] : hold[9:6];
+    assign hold_r = pen_btn ? 4'd0 : !pen ? hold[8:5] : first ? hold[10:7] : marked ? hold[10:7] + 4'd3 : hold[9:6];
     always @(posedge clk) begin
         manual <= press[0] || manual && pen;
-        mode_d <= mode; drop <= 1'b0; stop <= 1'b0; ink_d <= ink; if (rst || armed) slip <= 2'd0;
+        marked <= (marked || lead) && pen && !(upd2 && away);
+        mode_d <= mode; drop <= 1'b0; lead <= 1'b0; stop <= 1'b0; ink_d <= ink; if (rst || armed) slip <= 2'd0;
         if (rst || setup || !in_cv || mode != mode_d) begin
             pen <= 1'b0; hold <= 11'd0; ax <= 9'd511; ay <= 8'd0; armed <= 1'b1; first <= 1'b0; nudge <= 1'b0;
         end else if (pen_btn) begin
@@ -221,12 +229,15 @@ module ui_ctrl #(
         end else if (upd2 && fast && armed && !first && !nudge && hold < 11'd100) begin
             ax <= cx; ay <= cy; hold <= 11'd0;                                         // 還沒停下來: 基準點跟著走
         end else if (ms && !upd && armed && ax != 9'd511 && !lock) begin
-            if (pen && !first && travel && hold >= 11'd399) begin
+            if (pen && !first && travel && hold >= DOWN) begin
                 drop <= 1'b1; first <= 1'b1; hold <= 11'd0; ax <= cx; ay <= cy;                   // 只是移到起筆點: 丟掉這一筆，從這裡重新下筆
             end else if (hold == limit) begin
                 pen <= ~pen; hold <= 11'd0; armed <= ~pen; first <= ~pen; ax <= cx; ay <= cy;     // 從現在的位置重新計算移動量
                 stop <= pen; if (pen) nudge <= 1'b0;
-            end else hold <= hold + 11'd1;
+            end else begin
+                hold <= hold + 11'd1;
+                if (pen && !first && maybe && hold == DOWN) lead <= 1'b1;                      // 可能是移動路徑: 做記號，繼續寫
+            end
         end
     end
 
@@ -271,8 +282,29 @@ module ui_ctrl #(
     wire [9:0] c_x = {1'b0, cx}, c_y = {2'b0, cy};
     wire [9:0] e_lo = (s_x < c_x) ? s_x : c_x, e_hi = (s_x < c_x) ? c_x : s_x;
     assign     travel = up && mode && !ink && !manual;
+    //      任何方向的直線: 長度 RISE 點以上，x、y、x+y、x-y 都沒有超出起點與終點圍成的範圍。做過記號後從那裡重新算
+    localparam [9:0] SKEW = 10'd16;                    // x+y、x-y 的容許範圍 (斜的方向大約 11 點)
+    reg  [9:0] c_p, c_q, s_p, p_lo, p_hi, s_q, q_lo, q_hi;
+    wire [9:0] f_lo = (s_y < c_y) ? s_y : c_y, f_hi = (s_y < c_y) ? c_y : s_y;
+    wire [9:0] g_lo = (s_p < c_p) ? s_p : c_p, g_hi = (s_p < c_p) ? c_p : s_p;
+    wire [9:0] h_lo = (s_q < c_q) ? s_q : c_q, h_hi = (s_q < c_q) ? c_q : s_q;
+    reg        str_a, str_b, far;
+    assign     maybe = str_a && str_b && far && mode && !body && !manual;
     always @(posedge clk) begin
-        if (!have) begin s_x <= c_x; x_lo <= c_x; x_hi <= c_x; s_y <= c_y; y_lo <= c_y; y_hi <= c_y; end
+        c_p <= c_x + c_y; c_q <= c_x + 10'd256 - c_y;
+        if (!have || lead) begin s_p <= c_p; p_lo <= c_p; p_hi <= c_p; s_q <= c_q; q_lo <= c_q; q_hi <= c_q; end
+        else begin
+            if (c_p < p_lo) p_lo <= c_p;
+            if (c_p > p_hi) p_hi <= c_p;
+            if (c_q < q_lo) q_lo <= c_q;
+            if (c_q > q_hi) q_hi <= c_q;
+        end
+        str_a <= (x_lo + STILL >= e_lo) && (x_hi <= e_hi + STILL) && (y_lo + STILL >= f_lo) && (y_hi <= f_hi + STILL);
+        str_b <= (p_lo + SKEW >= g_lo) && (p_hi <= g_hi + SKEW) && (q_lo + SKEW >= h_lo) && (q_hi <= h_hi + SKEW);
+        far  <= (e_hi - e_lo >= RISE) || (f_hi - f_lo >= RISE);
+    end
+    always @(posedge clk) begin
+        if (!have || lead) begin s_x <= c_x; x_lo <= c_x; x_hi <= c_x; s_y <= c_y; y_lo <= c_y; y_hi <= c_y; end
         else begin
             if (c_x < x_lo) x_lo <= c_x;
             if (c_x > x_hi) x_hi <= c_x;
@@ -288,7 +320,7 @@ module ui_ctrl #(
     reg       save_w;                          // 等上一筆併入畫布後再開始傳圖
     reg [3:0] sf, sf_end;                      // 開始移動之後過了幾個影格
     always @(posedge clk) begin
-        pen_d <= pen && !rst; st_end <= 1'b0; st_drop <= 1'b0; save_req <= 1'b0;
+        pen_d <= pen && !rst; st_end <= 1'b0; st_lead <= 1'b0; st_drop <= 1'b0; save_req <= 1'b0;
         if (rst || !pen) sf <= 4'd0;
         else if (upd && sf != 4'd15 && !in_top && !in_bot) sf <= sf + 4'd1;
         if (pen && (!pen_d || first)) sf <= 4'd0;
@@ -302,6 +334,7 @@ module ui_ctrl #(
                 else if (mode || mode_p) st_end <= 1'b1;
                 else                     pend   <= 1'b1;
             end else if (drop)                     st_drop <= 1'b1;
+            else if (lead)                         begin st_end <= 1'b1; st_lead <= 1'b1; end
             else if (pend && (mode || save_p))     begin st_end  <= 1'b1; pend <= 1'b0; end
             else if (pend && undo)                 begin st_drop <= 1'b1; pend <= 1'b0; end
             if (key_clr) pend <= 1'b0;
@@ -323,8 +356,8 @@ module ui_ctrl #(
         else if (recog_req)               tried <= 1'b1;
     always @(posedge clk) begin
         recog_req <= 1'b0; moving <= armed && !nudge; moving_d <= moving;
-        if (rst || !mode || !ink || draw || lock || setup || (moving && !moving_d)) idle <= 11'd0;
-        else if (ms && (nudge ? !pen || first : pen ? first && hold >= 11'd700 : hold == 11'd0)) begin
+        if (rst || !mode || !ink || draw || setup || (moving && !moving_d)) idle <= 11'd0;
+        else if (ms && !lock && (nudge ? !pen || first : pen ? first && hold >= 11'd700 : hold == 11'd0)) begin
             if (idle < wait_ms) idle <= idle + 11'd1;
             else if (!pen || nudge) begin recog_req <= 1'b1; idle <= 11'd0; end
         end

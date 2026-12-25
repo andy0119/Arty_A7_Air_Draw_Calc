@@ -8,6 +8,8 @@
 //   第 2 層 全連接，25*NN_C2   -> NN_FC，ReLU
 //   第 3 層 全連接，NN_FC      -> 10 個分數
 //   輸出分數最高的數字；與第二名差距小於 NN_THR (strict = 1 時 3 倍)，或筆跡太小時 ok = 0
+//   part = 1: 有一段可能只是移到起筆點的路徑 (畫布上有記號)。先不看那一段辨識一次，再看全部，
+//             不看時差距大 1/4 以上才採用；但剩下的部分像「1」時不採用，因為直線本來就是很多數字的一部分
 //
 //   四層共用 8 個乘加器：同一個輸入同時乘上 8 組權重，一次算出 8 個輸出。
 //   每個輸出 = 限制在 0..255 ((權重 * 輸入的總和 + 偏權) >> NN_SHn)
@@ -18,8 +20,12 @@ module digit_recog (
     input  wire        rst,
     input  wire        start,
     input  wire        strict,      // 1 = 可能還沒寫完，要很有把握才算 ok
-    input  wire [8:0]  bx0, bx1,
+    input  wire [8:0]  bx0, bx1,    // 筆跡外框
     input  wire [7:0]  by0, by1,
+    input  wire        part,
+    input  wire [8:0]  mx0, mx1,    // 沒有記號的部分的外框
+    input  wire [7:0]  my0, my1,
+    output reg         skip,        // 1 = 這一次不看有記號的點
     output wire        busy,
     output reg         done,
     output reg         ok,
@@ -36,14 +42,17 @@ module digit_recog (
     `include "nn_params.vh"         // NN_C1, NN_C2, NN_FC (都是 8 的倍數), NN_SH1..3, NN_THR
 
     localparam S_IDLE = 3'd0, S_SETUP = 3'd1, S_SAMP = 3'd2, S_SWAIT = 3'd3,
-               S_MAC = 3'd4, S_MWAIT = 3'd5, S_FIN = 3'd6;
+               S_MAC = 3'd4, S_MWAIT = 3'd5, S_FIN = 3'd6, S_PICK = 3'd7;
     reg [2:0] st;
     reg [4:0] wt;
     assign busy = (st != S_IDLE);
 
     // ------------------------------------------------------------ 前處理
-    wire [9:0]  w = {1'b0, bx1} - {1'b0, bx0} + 10'd1;
-    wire [9:0]  h = {2'b0, by1} - {2'b0, by0} + 10'd1;
+    wire        usem = (st == S_IDLE) && part;   // 有記號時先看沒有記號的部分
+    wire [8:0]  x0 = usem ? mx0 : bx0, x1 = usem ? mx1 : bx1;
+    wire [7:0]  y0 = usem ? my0 : by0, y1 = usem ? my1 : by1;
+    wire [9:0]  w = {1'b0, x1} - {1'b0, x0} + 10'd1;
+    wire [9:0]  h = {2'b0, y1} - {2'b0, y0} + 10'd1;
     reg  [8:0]  s;
     reg  [16:0] k;                               // s * 205  (205/32768 ~ 1/160)
     reg  [24:0] ccx, ccy;                        // 中心 (Q15)
@@ -163,6 +172,7 @@ module digit_recog (
     wire [7:0]  act  = tot[31] ? 8'd0 : (|rs[30:8]) ? 8'd255 : rs[7:0];
     wire [7:0]  amax = (!fc && o_sp != 2'd0 && pool[0] > act) ? pool[0] : act;
     reg  signed [31:0] best, second, gap;
+    reg  [3:0]  dig;                             // 目前分數最高的數字
     wire [3:0]  o_n  = {o_g[0], on2};            // 第 3 層: 這是哪個數字的分數
 
     always @(posedge clk) begin
@@ -189,21 +199,24 @@ module digit_recog (
             fwd <= amax; fwa <= o_a + on2;
             fwe <= (lay != 2'd3) && (fc || o_sp == 2'd3);
             if (lay == 2'd3 && o_n < 4'd10) begin
-                if (tot > best) begin best <= tot; second <= best; digit <= o_n; end
+                if (tot > best) begin best <= tot; second <= best; dig <= o_n; end
                 else if (tot > second) second <= tot;
             end
         end
         gap <= best - second;
         if (st == S_SWAIT) begin best <= -32'sd1073741824; second <= -32'sd1073741824; end
-        if (rst) begin ov <= 1'b0; tv <= 2'd0; fwe <= 1'b0; digit <= 4'd0; end
+        if (rst) begin ov <= 1'b0; tv <= 2'd0; fwe <= 1'b0; dig <= 4'd0; end
     end
 
     // ------------------------------------------------------------ 控制
+    reg                two, usem_r;              // two = 已經有不看記號的結果；usem_r = 採用它
+    reg  [3:0]         dm;                       // 不看記號時的數字與差距
+    reg  signed [31:0] gm;
     always @(posedge clk) begin
         done <= 1'b0;
         if (rst) begin
             st <= S_IDLE; v <= 5'd0; fst <= 5'd0; lst <= 5'd0; rv <= 5'd0; rf <= 5'd0; rl <= 6'd0; wt <= 5'd0;
-            ok <= 1'b0; tiny <= 1'b0; flat <= 1'b0;
+            ok <= 1'b0; tiny <= 1'b0; flat <= 1'b0; digit <= 4'd0; skip <= 1'b0; two <= 1'b0; usem_r <= 1'b0; dm <= 4'd0; gm <= 32'sd0;
             lay <= 2'd0; ci <= 10'd0; kx <= 3'd0; ky <= 3'd0; sp <= 2'd0; px <= 4'd0; py <= 4'd0; g <= 4'd0;
             wa <= 0; wbase <= 0;
         end else begin
@@ -223,13 +236,13 @@ module digit_recog (
             rf <= {rf[4:1], ci == 10'd0 && kx == 3'd0 && ky == 3'd0};
             rl <= {rl[5:1], run && e_ky};
 
+            if (st == S_IDLE && start || st == S_FIN) begin      // 載入外框
+                s  <= (w > h) ? w[8:0] : h[8:0]; flat <= ({w[8:0], 1'b0} >= h + {h[8:0], 1'b0});
+                ccx <= ({1'b0, x0} + {1'b0, x1} + 10'd1) << 14;
+                ccy <= ({2'b0, y0} + {2'b0, y1} + 10'd1) << 14;
+            end
             case (st)
-                S_IDLE: if (start) begin
-                    s  <= (w > h) ? w[8:0] : h[8:0]; flat <= ({w[8:0], 1'b0} >= h + {h[8:0], 1'b0});
-                    ccx <= ({1'b0, bx0} + {1'b0, bx1} + 10'd1) << 14;
-                    ccy <= ({2'b0, by0} + {2'b0, by1} + 10'd1) << 14;
-                    st <= S_SETUP;
-                end
+                S_IDLE: if (start) begin skip <= part; two <= 1'b0; st <= S_SETUP; end
                 S_SETUP: begin
                     k <= s * 8'd205; gi <= 5'd0; gj <= 5'd0; si <= 2'd0; sj <= 2'd0; wi <= 9'd0;
                     wt <= wt + 5'd1; if (wt == 5'd3) begin wt <= 5'd0; st <= S_SAMP; end
@@ -270,8 +283,14 @@ module digit_recog (
                         st  <= (lay == 2'd3) ? S_FIN : S_MAC;
                     end
                 end
-                default: begin
-                    ok <= (gap >= (strict ? 3 * NN_THR : NN_THR)) && (s >= 9'd24); tiny <= (s < 9'd24);
+                S_FIN: if (skip) begin               // 剛才沒有看記號: 記下結果，再看全部
+                    skip <= 1'b0; two <= 1'b1; dm <= dig; gm <= (s < 9'd24) ? 32'sd0 : gap; st <= S_SETUP;
+                end else begin
+                    usem_r <= two && (gm > gap + (gap >>> 2)) && !(dm == 4'd1 && gap >= NN_THR); st <= S_PICK;
+                end
+                default: begin                       // S_PICK
+                    digit <= usem_r ? dm : dig;
+                    ok <= ((usem_r ? gm : gap) >= (strict ? 3 * NN_THR : NN_THR)) && (s >= 9'd24); tiny <= (s < 9'd24);
                     done <= 1'b1; st <= S_IDLE;
                 end
             endcase

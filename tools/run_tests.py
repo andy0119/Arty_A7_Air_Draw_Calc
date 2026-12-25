@@ -30,8 +30,8 @@ def ui(play, seed=1, shake=0):
     return dict(tb='tb_ui', skip=DISPLAY + CAMERA, extra=['stubs_display', 'stubs_camera'], gen=['gen_play.py', play, '{d}', str(seed), str(shake)])
 
 
-def rec(seed):
-    return dict(tb='tb_recog', only=['digit_recog', 'pen_draw', 'ink_mem'], gen=['gen_vectors.py', '{d}', '11', str(seed)])
+def rec(seed, *more):
+    return dict(tb='tb_recog', only=['digit_recog', 'pen_draw', 'ink_mem'], gen=['gen_vectors.py', '{d}', '11', str(seed), *more])
 
 
 def top(seed, sw):
@@ -71,6 +71,7 @@ TESTS = {
     'calc': (dict(tb='tb_calc', only=['calc_core', 'calc_ctrl']), '計算機: 按鍵操作、四則運算、進位、錯誤訊息'),
     'recog1': (rec(1), '數字辨識: 和 Python 模型逐位元比對'),
     'recog2': (rec(2), '同上，另一組筆跡'),
+    'recog3': (rec(3, 'lead'), '同上，字的前面多一條移到起筆點的線'),
     'marker': (dict(tb='tb_marker', only=['marker_detect', 'bg_mask', 'blob_tracker']), '找色筆: 形狀、尺寸、忽略不動的背景'),
     'temp': (dict(tb='tb_temp', only=['chip_temp']), '晶片溫度換算'),
     'cam_init': (dict(tb='tb_cam_init', skip=DISPLAY, extra=['stubs_display']), '相機開機: 自動判斷接法、寫入設定、斷線重試'),
@@ -91,6 +92,8 @@ TESTS = {
     'ui_fast': (ui('fast', 1, 1), '空中操作: 寫完不等辨識，直接去選符號'),
     'ui_rest1': (ui('rest', 1), '空中操作: 寫字前先停頓，移到起筆點的線自動消失'),
     'ui_rest2': (ui('rest', 2, 1), '同上，手會抖'),
+    'ui_lead1': (ui('lead', 2), '空中操作: 在起筆點旁邊停頓再移過去，多出來的線不影響辨識'),
+    'ui_lead2': (ui('lead', 3, 1), '同上，手會抖'),
     'ui_edge': (ui('edge'), '空中操作: 第二筆就在旁邊、斜橫線、筆劃稍微超出畫布'),
     'ui_btn': (ui('btn', 1, 1), '空中操作: 按 BTN0 下筆，線條不會自動丟掉'),
     'ui_edit': (ui('edit'), '空中操作: 小數點、退格、除以 0、清除'),

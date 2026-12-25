@@ -27,7 +27,7 @@ module tb_screen;
     // ---- 筆刷與畫布
     reg start = 0; reg [8:0] x0, x1; reg [7:0] y0, y1; reg [3:0] r; reg [1:0] val; reg tc;
     reg com = 0; wire busy, we, wc, uwe, ud, uq, cur_q; wire [16:0] ea, ia, ua; wire [1:0] dq; wire cq;
-    pen_draw u_pen (.clk(clk), .rst(rst), .start(start), .x0(x0), .x1(x1), .y0(y0), .y1(y1), .r(r), .commit(com), .cancel(1'b0), .clr_req(1'b0),
+    pen_draw u_pen (.clk(clk), .rst(rst), .start(start), .x0(x0), .x1(x1), .y0(y0), .y1(y1), .r(r), .commit(com), .lead(1'b0), .cancel(1'b0), .clr_req(1'b0),
         .track(1'b0), .busy(busy), .cur_we(uwe), .cur_d(ud), .cur_a(ua), .cur_q(uq), .cv_we(we), .cv_clr(wc), .cv_a(ea), .ink(), .bx0(), .bx1(), .by0(), .by1());
     ink_mem #(.W(1)) u_u (.clka(clk), .wea(uwe), .addra(ua), .dina(ud), .douta(uq), .clkb(cpix), .addrb(ia), .doutb(cur_q));
     ink_mem #(.W(2)) u_d (.clka(clk), .wea(we && (!tc || wc)), .addra(ea), .dina(wc ? 2'd0 : val), .douta(), .clkb(cpix), .addrb(ia), .doutb(dq));
