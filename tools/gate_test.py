@@ -26,7 +26,7 @@ TCL = """set root {%s}
 set_param general.maxThreads 4
 read_verilog [glob $root/rtl/*.v]
 read_mem     [glob $root/rtl/*.mem]
-read_xdc     $root/constraints/arty_a7_100t.xdc
+read_xdc     [list $root/constraints/arty_a7_100t.xdc]
 synth_design -top top -part xc7a100tcsg324-1 -include_dirs [list $root/rtl] -generic MS_CYC=100
 opt_design
 write_verilog -force -mode funcsim netlist.v

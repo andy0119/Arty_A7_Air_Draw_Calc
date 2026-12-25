@@ -12,7 +12,7 @@ set_param general.maxThreads 4
 
 read_verilog [glob [file join $root rtl *.v]]
 read_mem     [glob [file join $root rtl *.mem]]
-read_xdc     [file join $root constraints arty_a7_100t.xdc]
+read_xdc     [list [file join $root constraints arty_a7_100t.xdc]]            ;# 用 list 包起來，路徑有空格才不會被切開
 
 synth_design -top top -part $part -include_dirs [list [file join $root rtl]]
 write_checkpoint -force [file join $out synth.dcp]
