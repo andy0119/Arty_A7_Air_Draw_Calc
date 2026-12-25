@@ -67,7 +67,7 @@ module tb_ui;
     reg [31:0] pl [0:65535]; integer p = 0, i, j, n, f, errors = 0, checks = 0;
     reg [191:0] e1, e2; reg [8*20-1:0] fn; integer lx = 320, ly = 240;
     task fail; errors = errors + 1; endtask
-    always @(posedge clk) if (dut.rec_done) $display("     frame %0d: recognised %0d ok %0d tiny %0d", frames, dut.rec_digit, dut.rec_ok, dut.rec_small);
+    always @(posedge clk) if (dut.rec_done) $display("     frame %0d: recognised %0d ok %0d tiny %0d box %0d x %0d", frames, dut.rec_digit, dut.rec_ok, dut.rec_small, dut.bx1 - dut.bx0 + 1, dut.by1 - dut.by0 + 1);
     initial begin
         $readmemh("play.hex", pl);
         repeat (2000) @(posedge clk); while (busy) @(posedge clk);  // 等開機清除畫布
@@ -107,8 +107,8 @@ module tb_ui;
             end
             9: begin
                 checks = checks + 1;
-                if (({dut.pen, dut.vis, led} & pl[p+1][5:0]) !== pl[p+2][5:0]) begin
-                    fail; $display("FAIL frame %0d: pen %0d vis %0d led %b, mask %b expected %b", frames, dut.pen, dut.vis, led, pl[p+1][5:0], pl[p+2][5:0]);
+                if (({dut.stuck, dut.pen, dut.vis, led} & pl[p+1][6:0]) !== pl[p+2][6:0]) begin
+                    fail; $display("FAIL frame %0d: stuck %0d pen %0d vis %0d led %b, mask %b expected %b", frames, dut.stuck, dut.pen, dut.vis, led, pl[p+1][6:0], pl[p+2][6:0]);
                 end
                 p = p + 3;
             end
@@ -134,7 +134,7 @@ module tb_ui;
         endcase
         repeat (50 * MS) @(posedge clk);
         $display("uart: %0d bytes, %0d pictures, %0d digits", nrx, nimg, ndig);
-        if (errors == 0) $display("PASS (%0d checks, %0d frames)", checks, frames); else $display("FAILED with %0d errors", errors);
+        if (errors == 0 && checks > 0) $display("PASS (%0d checks, %0d frames)", checks, frames); else $display("FAILED with %0d errors", errors);
         $finish;
     end
 endmodule

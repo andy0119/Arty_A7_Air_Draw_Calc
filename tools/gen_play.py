@@ -2,7 +2,7 @@
 """
 產生 sim/tb_ui.v 的操作劇本：一支色筆在空中移動，寫數字、停在按鈕上選取、按板上的按鍵。
 
-  python tools/gen_play.py <calc|rest|edit|doodle|undo|save> <輸出資料夾> [亂數種子] [手抖程度 0-3] [每幾格存一次畫面]
+  python tools/gen_play.py <calc|fast|rest|edge|btn|edit|doodle|undo|save> <輸出資料夾> [亂數種子] [手抖程度 0-3] [每幾格存一次畫面]
 
 play.hex 每行一個 32 bit 數值，每個指令後面接固定個數的參數:
   1 x y        一個相機影格，色筆在畫面座標 (x, y) (640x480)
@@ -13,7 +13,7 @@ play.hex 每行一個 32 bit 數值，每個指令後面接固定個數的參數
   6 mode color size msg <24 字算式> <24 字答案>   檢查點，和畫面內容比對 (字元 0 = 空白)
   7 id         存下目前的畫面狀態 (state_<id>.hex、ink_<id>.hex)，可以再轉成 HDMI 畫面
   8 color n    檢查塗鴉畫布: 顏色 color 的點數至少 n (n = 0 表示必須完全沒有)
-  9 mask v     檢查 LED 與筆的狀態: {pen, vis, led[3:0]} & mask == v
+  9 mask v     檢查 LED 與筆的狀態: {stuck, pen, vis, led[3:0]} & mask == v
   10 k         k = 0: 記住塗鴉畫布；k = 1: 檢查塗鴉畫布和記住的一樣
   11 0         等存圖傳完，檢查電腦端收到的圖和記住的畫布一樣
   0            結束
@@ -101,7 +101,7 @@ class Play:
                 self.at(*q)
             self.stay(1.1 if not self.react else 1.7)
 
-    def digit(self, d, seed=None, x=None, wait=.5):
+    def digit(self, d, seed=None, x=None, wait=.5, after=2.1):
         g = np.random.default_rng(seed) if seed is not None else self.g
         while True:
             st = T.make_strokes(d, g)
@@ -110,7 +110,7 @@ class Play:
                 break
         dx = 0 if x is None else x - c[:, 0].mean()
         self.strokes([s + (dx, 0) for s in st], wait)
-        self.stay(1.5)                                             # 寫完停著不動，等自動辨識
+        self.stay(after)                                           # 寫完停著不動，等自動辨識 (沒把握時會多等 1 秒)
 
     def check(self, mode, expr='', ans='', color=0, size=1, msg=0):
         t = lambda s: [ord(c) for c in s.ljust(24, '\0')]
@@ -137,13 +137,45 @@ def calc(p):
     p.digit(3); p.key('calc', '='); p.check(1, '3.33*3', '=9.99')
 
 
+def fast(p):
+    """寫完不等辨識，提筆後直接去選符號"""
+    p.button(3); p.stay(.3)
+    p.digit(7, after=0); p.key('calc', '+'); p.check(1, '7+')
+    p.digit(5, after=0); p.key('calc', '='); p.check(1, '7+5', '=12')
+    p.key('calc', '-'); p.digit(3, after=0); p.key('calc', '='); p.check(1, '12-3', '=9')
+
+
 def rest(p):
     """每次寫字前先在畫布下方停頓 (不小心下筆)，再移到起筆點: 移動時多出來的線要自動消失"""
     p.button(3); p.stay(.3)
     s = ''
     for d in (7, 4, 2, 0):
-        p.go(p.g.uniform(180, 460), p.g.uniform(340, 375)); p.stay(.8); p.w += [9, 0x20, 0x20]
-        p.digit(d, wait=1.2); s += str(d); p.check(1, s)
+        a = p.p                                             # 停頓的位置要離上一個字的終點遠一點，才會不小心下筆
+        while np.abs(a - p.p).max() < 80: a = np.array([p.g.uniform(180, 460), p.g.uniform(340, 375)])
+        p.go(*a); p.stay(.8); p.w += [9, 0x20, 0x20]
+        p.digit(d); s += str(d); p.check(1, s)
+
+
+def edge(p):
+    """容易斷掉的筆劃: 第二筆就從旁邊開始、第一筆是往上斜的橫線、稍微超出畫布上緣或下緣"""
+    path = lambda c, step=9: T.resample(T.smooth(np.array(c, float), 200), int(np.hypot(*np.diff(T.smooth(np.array(c, float), 200), axis=0).T).sum() / step))
+    body = lambda x, y: path([(x, y), (x - 6, y + 32), (x + 20, y + 26), (x + 40, y + 46), (x + 30, y + 72), (x, y + 76), (x - 14, y + 68)])
+    p.strokes([path([(60, 190), (160, 204), (260, 190)])]); p.w += [8, 1, 600]             # 塗鴉: 中間一段在畫布下緣外面，後半段還在
+    p.button(3); p.stay(.3); p.check(1)
+    p.strokes([path([(204, 72), (152, 76)]), body(162, 82)], wait=1.2); p.stay(2.1); p.check(1, '5')   # 第二筆的起點離前一筆的終點 10 點
+    p.strokes([path([(146, 88), (196, 70)]), body(152, 90)]); p.stay(2.1); p.check(1, '55')   # 斜橫線不能當成移動路徑丟掉
+    p.strokes([path([(160, 62), (160, 206)], 12)]); p.stay(2.1); p.check(1, '551')
+    p.strokes([path([(116, 46), (158, 36), (202, 46)]).tolist() + path([(202, 46), (166, 100), (150, 160)]).tolist()[1:]]); p.stay(2.1); p.check(1, '5517')
+    p.w += [9, 0x40, 0]; p.stay(2.2); p.w += [9, 0x40, 0x40]                             # 停在原地太久: 提示先移開
+    p.go(p.p[0] + 40, p.p[1]); p.stay(.2); p.w += [9, 0x40, 0]
+
+
+def btn(p):
+    """按 BTN0 下筆: 使用者自己決定要畫，往上的直線、很快就移進工具列的線都要留著"""
+    p.go(320, 260); p.button(0); p.w += [9, 0x20, 0x20]; p.go(320, 60, 25); p.stay(.2); p.w += [9, 0x20, 0, 8, 1, 200]    # 塗鴉: 0.6 秒內就移進工具列
+    p.button(3); p.stay(.3)
+    p.go(300, 360); p.button(0); p.go(306, 130, 25); p.stay(3); p.check(1, '1')            # 算術: 由下往上寫「1」，停住等自動提筆
+    p.go(420, 360); p.button(0); p.go(424, 130, 25); p.button(0); p.stay(2.1); p.check(1, '11')    # 再按一次 BTN0 提筆
 
 
 def edit(p):
@@ -212,7 +244,7 @@ def main():
     shots = int(sys.argv[5]) if len(sys.argv) > 5 else 0
     os.makedirs(out, exist_ok=True)
     p = Play(seed, shake, shots)
-    {'calc': calc, 'rest': rest, 'edit': edit, 'doodle': doodle, 'undo': undo, 'save': save}[name](p)
+    {'calc': calc, 'fast': fast, 'rest': rest, 'edge': edge, 'btn': btn, 'edit': edit, 'doodle': doodle, 'undo': undo, 'save': save}[name](p)
     p.save(os.path.join(out, 'play.hex'))
 
 

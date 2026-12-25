@@ -7,11 +7,11 @@
 module tb_calc;
     `include "glyph_ids.vh"
     reg clk = 0; always #5 clk = ~clk;
-    reg rst = 1, req = 0, kv = 0, kb = 0, kc = 0, ink = 0, rd = 0, rok = 1, rsm = 0;
+    reg rst = 1, req = 0, last = 1, kv = 0, kb = 0, kc = 0, ink = 0, rd = 0, rok = 1, rsm = 0, rfl = 0;
     reg [2:0] key = 0; reg [3:0] dg = 0;
     wire rs, ic, busy, empty, has; wire [3:0] ld; wire [2:0] msg; wire [191:0] ex, an;
-    calc_ctrl dut (.clk(clk), .rst(rst), .recog_req(req), .key_v(kv), .key(key), .key_back(kb), .key_clr(kc),
-        .ink(ink), .eng_busy(1'b0), .rec_start(rs), .rec_done(rd), .rec_ok(rok), .rec_small(rsm), .rec_digit(dg),
+    calc_ctrl dut (.clk(clk), .rst(rst), .recog_req(req), .recog_last(last), .key_v(kv), .key(key), .key_back(kb), .key_clr(kc),
+        .ink(ink), .eng_busy(1'b0), .rec_start(rs), .rec_try(), .rec_done(rd), .rec_ok(rok), .rec_small(rsm), .rec_flat(rfl), .rec_digit(dg),
         .ink_clr(ic), .busy(busy), .last_digit(ld), .empty(empty), .has_ans(has), .msg(msg), .expr(ex), .ans(an));
     always @(posedge clk) if (ic) ink <= 0;
     // 假的辨識器: 收到 rec_start 後過 20 個時脈回報 dg
@@ -157,6 +157,17 @@ module tb_calc;
         ty("4"); rok <= 0; wr(1); check("4", "", 1); rok <= 1; wr(2); check("42", "", 0);
         rok <= 0; ink <= 1; @(posedge clk); k(ADD); check("42", "", 1); rok <= 1; k(ADD); check("42+", "", 0);
         rsm <= 1; rok <= 0; wr(1); check("42+", "", 0); rsm <= 0; rok <= 1;
+        // 先試試看: 認不出來時留著筆跡、不顯示訊息；認得出來就採用；等夠久才請使用者重寫
+        last <= 0; rok <= 0; wr(4); check("42+", "", 0); if (!ink) begin errors = errors + 1; $display("FAIL: ink erased by a trial"); end
+        rok <= 1; wr(5); check("42+5", "", 0); if (ink) begin errors = errors + 1; $display("FAIL: ink left after a digit"); end
+        rok <= 0; wr(4); last <= 1; wr(4); check("42+5", "", 1); if (ink) begin errors = errors + 1; $display("FAIL: ink left after the last try"); end
+        last <= 0; ink <= 1; @(posedge clk); k(EQ); check("42+5", "", 1); last <= 1; rok <= 1;      // 按鍵時不再等
+        // 晚補的橫線 (剛認出數字之後，認不出來的扁平筆跡): 擦掉，不顯示訊息，也不影響按鍵
+        clear; rfl <= 1; ty("7"); check("7", "", 0); rok <= 0; last <= 0; wr(1); check("7", "", 0); if (!ink) begin errors = errors + 1; $display("FAIL: late bar erased too early"); end
+        last <= 1; wr(1); check("7", "", 0); if (ink) begin errors = errors + 1; $display("FAIL: late bar not erased"); end
+        ink <= 1; @(posedge clk); k(ADD); check("7+", "", 0); wr(1); check("7+", "", 1);              // 按過符號之後就不是補筆劃了
+        rok <= 1; ty("5"); rok <= 0; rfl <= 0; wr(1); check("7+5", "", 1);                            // 不是扁平的
+        rfl <= 1; ink <= 1; @(posedge clk); k(EQ); check("7+5", "=12", 0); wr(1); check("7+5", "=12", 1); rfl <= 0; rok <= 1;
         clear; check("", "", 0);
         // 沒有數字時按符號、超過 8 位、前導 0、沒有第二個數時按等於
         ty("+="); check("", "", 0); ty("123456789"); check("12345678", "", 2); ty("+"); check("12345678+", "", 0);

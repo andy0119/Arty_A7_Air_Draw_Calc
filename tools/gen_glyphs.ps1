@@ -14,7 +14,7 @@ $full = [ordered]@{                              # 名稱 -> 字
     CHONG="重"; XIE="寫"; AN="按"; ZHU="住"; NIU="鈕"; NENG="能"; YI3="以"; DA="答"; AN2="案"; TAI="太"; DA4="大"
     ZUI="最"; DUO="多"; WEI="位"; SHU4="數"; XIAO="小"; MEI="沒"; YOU="有"; XIANG4="相"; JI="機"; HUA="畫"; MIAN="面"; DENG="等"; BIAN="辨"; SHI2="識"; FU="復"; YUAN="原"
     YI2="移"; DONG2="動"; JIU="就"; HUI="會"
-    QI3="起"; DIAN="點"
+    QI3="起"; DIAN="點"; WEN="溫"; DU="度"; XIAN="先"; KAI="開"; ZAI="再"
 }
 $out = New-Object System.Collections.Generic.List[string]
 $ids = New-Object System.Collections.Generic.List[string]

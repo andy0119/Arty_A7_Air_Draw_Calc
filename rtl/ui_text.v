@@ -2,7 +2,7 @@
 // ---------------------------------------------------------------------------
 // ui_text : 組成畫面下方的兩行文字 (各 24 個半形格，第 0 格在最低位)
 //   一般:   第 1 行 = 塗鴉模式 / 算式，第 2 行 = 答案、錯誤訊息或操作提示
-//   設定:   第 1 行 = 追蹤的顏色與門檻，第 2 行 = 對焦數值 (越大越清楚)
+//   設定:   第 1 行 = 追蹤的顏色與門檻，第 2 行 = 對焦數值 (越大越清楚) 與晶片溫度
 // ---------------------------------------------------------------------------
 module ui_text (
     input  wire         clk,
@@ -10,10 +10,12 @@ module ui_text (
     input  wire         vis, pen, pen_btn, on_key,
     input  wire         fresh,           // 剛下筆，還沒開始移動
     input  wire         armed,           // 0 = 剛提筆，要先移動才能再下筆
+    input  wire         stuck,           // 1 = 停在原地太久，提醒要先移開
     input  wire         ink,             // 算術畫布上有還沒辨識的筆跡
     input  wire [1:0]   tcol,            // 追蹤的顏色
     input  wire [11:0]  th_bcd,
     input  wire [15:0]  focus_bcd,
+    input  wire [7:0]   temp_bcd,        // 晶片溫度 (攝氏，兩位數)
     input  wire [191:0] expr, ans,       // 算式與答案
     input  wire         empty,           // 還沒有算式
     input  wire         has_ans,
@@ -36,6 +38,7 @@ module ui_text (
         else if (pen_btn) hint <= {{12{SP}}, w(C_BI), w(C_XIA), w(C_NIU), w(C_AN), w(C_ZHU), w(C_AN)};         // 按住按鈕下筆
         else if (fresh)   hint <= {{14{SP}}, w(mode ? C_XIE : C_HUA), w(C_HUI), w(C_JIU), w(C_DONG2), w(C_YI2)}; // 移動就會畫 / 寫
         else if (pen)     hint <= {{14{SP}}, w(C_BI), w(C_TI), w(C_XIA), w(C_YI), w(C_TING)};                  // 停一下提筆
+        else if (stuck)   hint <= {{10{SP}}, w(C_XIA), w(C_YI), w(C_TING), w(C_ZAI), w(C_KAI), w(C_YI2), w(C_XIAN)}; // 先移開再停一下
         else if (armed)   hint <= {{14{SP}}, w(C_BI), w(C_XIA), w(C_XIA), w(C_YI), w(C_TING)};                 // 停一下下筆
         else              hint <= {{10{SP}}, w(C_XIA), w(C_YI), w(C_TING), w(C_DIAN), w(C_QI3), w(C_DAO), w(C_YI2)}; // 移到起點停一下
 
@@ -55,8 +58,8 @@ module ui_text (
         if (setup) begin
             l1 <= {{10{SP}}, d(th_bcd[3:0]), d(th_bcd[7:4]), d(th_bcd[11:8]), w(C_KAN), w(C_MEN), SP,
                    w(tg), w(C_ZONG), w(C_ZHUI)};                                                               // 追蹤綠 門檻096
-            l2 <= {{16{SP}}, d(focus_bcd[3:0]), d(focus_bcd[7:4]), d(focus_bcd[11:8]), d(focus_bcd[15:12]),
-                   w(C_JIAO), w(C_DUI)};                                                                       // 對焦1234
+            l2 <= {{7{SP}}, w(C_DU), d(temp_bcd[3:0]), d(temp_bcd[7:4]), w(C_DU), w(C_WEN), SP,
+                   d(focus_bcd[3:0]), d(focus_bcd[7:4]), d(focus_bcd[11:8]), d(focus_bcd[15:12]), w(C_JIAO), w(C_DUI)};   // 對焦1234 溫度42度
         end
         text <= {l2, l1};
     end

@@ -3,16 +3,17 @@
 // tb_top : 整顆 top，影像從相機腳位送進去，再從 HDMI 腳位解碼回來
 //   需要 cam.hex、expect.hex: python tools/gen_scene.py <資料夾> [種子] [開關值]
 //   檢查: 找到的筆尖位置、TMDS 對齊與正負端互補、640x480@60 時序、畫面和原圖的誤差、游標、LED、相機斷線
+//   相機的 HREF 與 VSYNC 會隨機加上短暫的突波 (排線干擾)，畫面不能因此錯位
 //   解碼出來的畫面存成 frame.ppm
 //   相機的 SCCB 設定流程由 tb_cam_init 測，這裡用 force 跳過；時脈由 stubs_clock.v 提供
 // ---------------------------------------------------------------------------
 module tb_top;
     wire clk = dut.clk;
     reg pclk = 0, pon = 1; always #10 if (pon || pclk) pclk = ~pclk;     // 50 MHz = 時序限制的上限 (實際約 28 MHz)
-    reg vs = 0, hr = 0; reg [7:0] d = 0;
+    reg vs = 0, hr = 0, gh = 0, gv = 0; reg [7:0] d = 0;                 // gh, gv = 突波
     reg [3:0] sw = 0; wire [3:0] led; wire [7:0] jc, jb; wire [2:0] l0, l1, l2, l3;
     // map 0: JC2 = PCLK, JC3 = HREF, JC9 = VSYNC；JD 上排 D7 D5 D3 D1，下排 D6 D4 D2 D0
-    assign jc[1] = pclk; assign jc[2] = hr; assign jc[6] = vs;
+    assign jc[1] = pclk; assign jc[2] = hr ^ gh; assign jc[6] = vs ^ gv;
     pullup (jc[3]); pullup (jc[7]);
     top dut (.clk100(1'b0), .ck_rst_n(1'b1), .btn(4'd0), .sw(sw), .led(led),
         .led0_r(l0[2]), .led0_g(l0[1]), .led0_b(l0[0]), .led1_r(l1[2]), .led1_g(l1[1]), .led1_b(l1[0]),
@@ -40,6 +41,14 @@ module tb_top;
             end
         end
     endtask
+
+    // HREF 的突波寬 1 個時脈，離邊緣至少 4 個時脈；VSYNC 的突波寬 1~7 個時脈
+    integer ng = 0, hs_n = 0; reg hr_p = 0;
+    always @(negedge pclk) begin
+        #1 hs_n = (hr != hr_p) ? 0 : hs_n + 1; hr_p = hr; gh = 0;
+        if (hs_n >= 4 && !(hr ? (i >= 636) : (hs_n > 8)) && $urandom_range(400) == 0) begin gh = 1; hs_n = 0; ng = ng + 1; end
+    end
+    initial forever begin repeat ($urandom_range(6000, 500)) @(negedge pclk); #1 if (!vs) begin gv = 1; repeat ($urandom_range(7, 1)) @(negedge pclk); #1 gv = 0; ng = ng + 1; end end
 
     // ---------------------------------------------------------------- HDMI: 收序列資料，用時脈線對齊
     //   HDMI_SWAP = 1: 正端 D0 = JB3, D1 = JB2, D2 = JB1, CLK = JB4
@@ -95,7 +104,7 @@ module tb_top;
         frame(480); dut.u_clk.on_sys = 1;
         @(negedge pclk) vs = 1; repeat (200) @(negedge pclk); vs = 0; pon = 0;
         repeat (400) @(posedge clk);
-        chk("marker found", dut.dv, 1, 1);
+        chk("marker found", dut.dv, 1, 1); chk("glitches on HREF / VSYNC", ng, 100, 100000);
         cx = fx ? 639 - ex[0] : ex[0]; cy = fy ? 479 - ex[1] : ex[1];
         chk("cursor x - expected", dut.cur_x - cx, -3, 3); chk("cursor y - expected", dut.cur_y - cy, -3, 3);
         // 2. 顯示端直接跳到第 474 列 (不必等第一張空畫面)，從這次 vsync 收到下一次 vsync

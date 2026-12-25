@@ -6,7 +6,7 @@
 
 vec.hex 每行 32 bit:  筆畫 = {4'h1, 起點 x[8:0], 起點 y[7:0], ...} 太寬，所以拆成多個字:
   00000001 x0 y0 x1 y1   畫一條線
-  00000002 <400 個值> <digit> <ok> <tiny> <第一名與第二名的分數差>   辨識並比對
+  00000002 <400 個值> <digit> <ok> <tiny> <第一名與第二名的分數差> <flat>   辨識並比對
   00000000   結束
 """
 import os
@@ -38,7 +38,7 @@ def stamp_line(cv, x0, y0, x1, y1, r):
 
 
 def prep(cv):
-    """rtl/digit_recog.v 前處理的整數版本，回傳 (20x20, 邊長)"""
+    """rtl/digit_recog.v 前處理的整數版本，回傳 (20x20, 邊長, 是不是扁平的)"""
     ys, xs = np.flatnonzero(cv.any(1)), np.flatnonzero(cv.any(0))
     x0, x1, y0, y1 = int(xs[0]), int(xs[-1]), int(ys[0]), int(ys[-1])
     s = max(x1 - x0, y1 - y0) + 1
@@ -50,7 +50,7 @@ def prep(cv):
         for u in range(n):
             if 0 <= px[u] < 320 and 40 <= py[v] < 200:
                 out[v // 4, u // 4] += cv[py[v], px[u]]
-    return out, s
+    return out, s, 2 * (x1 - x0 + 1) >= 3 * (y1 - y0 + 1)
 
 
 def main():
@@ -75,12 +75,12 @@ def main():
                 c = [int(a[0]), int(a[1]), int(b[0]), int(b[1])]
                 stamp_line(cv, *c, T.R)
                 W += [1] + c
-        im, side = prep(cv)
+        im, side, flat = prep(cv)
         z = T.infer(m, im.reshape(1, T.N_IN))
         y, gap = T.decide(z)
         tiny = side < 24
         ok = int(gap[0]) >= int(m['thr']) and not tiny
-        W += [2] + im.ravel().tolist() + [int(y[0]), int(ok), int(tiny), int(gap[0])]
+        W += [2] + im.ravel().tolist() + [int(y[0]), int(ok), int(tiny), int(gap[0]), int(flat)]
         stat.append((digit, int(y[0]), ok, tiny))
     W.append(0)
     with open(os.path.join(d, 'vec.hex'), 'w', newline='\n') as f:

@@ -36,8 +36,8 @@ module tb_screen;
     // ---- 介面與畫面
     reg [191:0] ex, an; integer i;
     wire [383:0] text;
-    ui_text u_txt (.clk(clk), .mode(sc[0][0]), .setup(sc[1][0]), .saving(1'b0), .no_sig(sc[11][0]), .vis(rv), .pen(sc[4][0]), .fresh(sc[61][0]), .armed(~sc[62][0]), .ink(1'b0), .pen_btn(1'b0),
-        .on_key(sc[6][3:0] != 4'd15), .tcol(2'd1), .th_bcd(12'h096), .focus_bcd(16'h1234), .expr(ex), .ans(an),
+    ui_text u_txt (.clk(clk), .mode(sc[0][0]), .setup(sc[1][0]), .saving(1'b0), .no_sig(sc[11][0]), .vis(rv), .pen(sc[4][0]), .fresh(sc[61][0]), .armed(~sc[62][0]), .stuck(sc[63][0]), .ink(1'b0), .pen_btn(1'b0),
+        .on_key(sc[6][3:0] != 4'd15), .tcol(2'd1), .th_bcd(12'h096), .focus_bcd(16'h1234), .temp_bcd(8'h42), .expr(ex), .ans(an),
         .empty(sc[10][0]), .has_ans(sc[8][0]), .msg(sc[9][2:0]), .text(text));
     wire req; reg [2:0] rq = 0; reg [428:0] ui = 0;
     always @(posedge clk) begin

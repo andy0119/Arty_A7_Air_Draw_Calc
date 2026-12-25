@@ -70,3 +70,25 @@ module PLLE2_BASE #(
     assign CLKFBOUT = CLKIN1;
     assign {CLKOUT2, CLKOUT3, CLKOUT4, CLKOUT5} = 4'd0;
 endmodule
+
+// 只有晶片溫度 (temp_c)
+module XADC #(
+    parameter [15:0] INIT_40 = 16'h0000, parameter [15:0] INIT_41 = 16'h0000, parameter [15:0] INIT_42 = 16'h0800
+)(
+    input  wire DCLK, input wire RESET, input wire DEN, input wire DWE, input wire [6:0] DADDR, input wire [15:0] DI,
+    output reg  [15:0] DO, output reg DRDY,
+    input  wire CONVST, input wire CONVSTCLK, input wire VP, input wire VN, input wire [15:0] VAUXP, input wire [15:0] VAUXN,
+    output wire [7:0] ALM, output wire OT, output wire BUSY, output wire [4:0] CHANNEL, output wire EOC, output wire EOS,
+    output wire [4:0] MUXADDR, output wire JTAGBUSY, output wire JTAGLOCKED, output wire JTAGMODIFIED
+);
+    real temp_c = 42.0;
+    reg [2:0] d = 3'd0;
+    integer code;
+    initial begin DO = 16'h0000; DRDY = 1'b0; end
+    always @(posedge DCLK) begin
+        d <= {d[1:0], DEN && !DWE && !RESET};
+        DRDY <= d[2];
+        if (d[2]) begin code = (temp_c + 273.15) * 4096.0 / 503.975; DO <= (DADDR == 7'h00) ? {code[11:0], 4'h0} : 16'h0000; end
+    end
+    assign {ALM, OT, BUSY, CHANNEL, EOC, EOS, MUXADDR, JTAGBUSY, JTAGLOCKED, JTAGMODIFIED} = 25'd0;
+endmodule

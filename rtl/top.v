@@ -56,13 +56,13 @@ module top #(
     wire map_sel;
     wire [2:0] m4 = {map_sel, 2'b00};
     localparam [2:0] I_PCLK = 3'd1, I_HREF = 3'd2, I_VSYNC = 3'd6, I_SDA = 3'd7;
-    wire xq_a, xq_b, scl_drv, sda_oe;
+    wire xq_a, xq_b, scl_drv, sda_oe, xclk_en;
     ODDR #(.DDR_CLK_EDGE("SAME_EDGE"), .INIT(1'b0), .SRTYPE("SYNC")) u_xclk_a (
         .Q(xq_a), .C(clk_xclk), .CE(1'b1), .D1(1'b1), .D2(1'b0), .R(1'b0), .S(1'b0));
     ODDR #(.DDR_CLK_EDGE("SAME_EDGE"), .INIT(1'b0), .SRTYPE("SYNC")) u_xclk_b (
         .Q(xq_b), .C(clk_xclk), .CE(1'b1), .D1(1'b1), .D2(1'b0), .R(1'b0), .S(1'b0));
-    assign jc[5] = (!map_sel) ? xq_a : 1'bz;            // map0: JC8 = XCLK
-    assign jc[1] = ( map_sel) ? xq_b : 1'bz;            // map1: JC2 = XCLK
+    assign jc[5] = (!map_sel && xclk_en) ? xq_a : 1'bz; // map0: JC8 = XCLK
+    assign jc[1] = ( map_sel && xclk_en) ? xq_b : 1'bz; // map1: JC2 = XCLK
     assign jc[3] = ((!map_sel && !scl_drv) || ( map_sel && sda_oe)) ? 1'b0 : 1'bz;   // SCL / SDA 開汲極
     assign jc[7] = (( map_sel && !scl_drv) || (!map_sel && sda_oe)) ? 1'b0 : 1'bz;
     assign jc[0] = 1'bz;  assign jc[2] = 1'bz;
@@ -122,6 +122,7 @@ module top #(
     wire [7:0]  sccb_err, id_tries;
     reg  [28:0] retry_cnt;
     reg         retry;
+    reg         live;                              // 影像正在送 (收到過影格，而且 1 秒內還有)
     always @(posedge clk) begin
         retry <= 1'b0;
         if (rst || !init_done || !no_sig) retry_cnt <= 29'd0;
@@ -129,7 +130,7 @@ module top #(
         else retry_cnt <= retry_cnt + 29'd1;
     end
     ov5640_ctrl #(.SYS_HZ(SYS_HZ), .SCCB_HZ(50_000)) u_ctrl (
-        .clk(clk), .rst(rst), .restart(retry || (setup && press[3])),
+        .clk(clk), .rst(rst), .restart(retry || (setup && press[3])), .live(live), .xclk_en(xclk_en),
         .cam_rst_n(), .cam_pwdn(),
         .scl(scl_drv), .sda_oe(sda_oe), .sda_in(sda_in),
         .init_done(init_done), .chip_id(chip_id), .err_cnt(sccb_err),
@@ -186,10 +187,11 @@ module top #(
         else if (sig_cnt == SYS_HZ - 1) sig_lost <= 1'b1;
         else sig_cnt <= sig_cnt + 28'd1;
     assign no_sig = sig_lost;
+    always @(posedge clk) if (rst || no_sig) live <= 1'b0; else if (res_new) live <= 1'b1;
 
     // ------------------------------------------------------------------ 操作介面
-    wire        mode, vis, pen, draw, st_end, st_drop, key_v, key_back, key_clr, save_req, recog_req;
-    wire        ink, eng_busy, calc_busy, saving, pend, fresh, armed;
+    wire        mode, vis, pen, draw, st_end, st_drop, key_v, key_back, key_clr, save_req, recog_req, recog_last;
+    wire        ink, eng_busy, calc_busy, saving, pend, fresh, armed, stuck;
     wire [1:0]  color, size;
     wire [2:0]  key;
     wire [3:0]  hold_r, cell_id;
@@ -202,10 +204,10 @@ module top #(
         .press(press), .btn0(held[0]), .pen_btn(sw_s[0]), .setup(setup),
         .lock(calc_busy || saving || eng_busy), .saving(saving), .ink(ink),
         .mode(mode), .color(color), .size(size), .vis(vis), .cur_x(cur_x), .cur_y(cur_y), .pen(pen),
-        .fresh(fresh), .armed(armed), .hold_r(hold_r), .cell_id(cell_id), .prog(prog),
+        .fresh(fresh), .armed(armed), .stuck(stuck), .hold_r(hold_r), .cell_id(cell_id), .prog(prog),
         .draw(draw), .dx0(dx0), .dx1(dx1), .dy0(dy0), .dy1(dy1), .st_end(st_end), .st_drop(st_drop), .pend(pend),
         .key_v(key_v), .key(key), .key_back(key_back), .key_clr(key_clr),
-        .save_req(save_req), .recog_req(recog_req));
+        .save_req(save_req), .recog_req(recog_req), .recog_last(recog_last));
 
     // ------------------------------------------------------------------ 筆刷引擎、兩張畫布、目前這一筆的暫存層
     wire        calc_clr, eng_we, eng_we_clr, cur_we, cur_d, cur_qa, cur_qb;
@@ -252,20 +254,20 @@ module top #(
         .clkb(clk_pix), .addrb(ink_addr), .doutb(ca_qb));
 
     // ------------------------------------------------------------------ 數字辨識與計算
-    wire         rec_start, rec_done, rec_ok, rec_small, empty, has_ans;
+    wire         rec_start, rec_try, rec_done, rec_ok, rec_small, rec_flat, empty, has_ans;
     wire [3:0]   rec_digit, last_digit;
     wire [2:0]   msg;
     wire [8:0]   img_addr;
     wire [4:0]   img_q;
     wire [191:0] expr, ans;
     digit_recog u_rec (
-        .clk(clk), .rst(rst), .start(rec_start), .bx0(bx0), .bx1(bx1), .by0(by0), .by1(by1),
-        .busy(), .done(rec_done), .ok(rec_ok), .tiny(rec_small), .digit(rec_digit),
+        .clk(clk), .rst(rst), .start(rec_start), .strict(rec_try), .bx0(bx0), .bx1(bx1), .by0(by0), .by1(by1),
+        .busy(), .done(rec_done), .ok(rec_ok), .tiny(rec_small), .flat(rec_flat), .digit(rec_digit),
         .ink_addr(rec_addr), .ink_q(ca_qa), .img_ra(img_addr), .img_q(img_q));
     calc_ctrl u_calc (
-        .clk(clk), .rst(rst), .recog_req(recog_req), .key_v(key_v), .key(key),
+        .clk(clk), .rst(rst), .recog_req(recog_req), .recog_last(recog_last), .key_v(key_v), .key(key),
         .key_back(key_back), .key_clr(key_clr && mode), .ink(ink), .eng_busy(eng_busy),
-        .rec_start(rec_start), .rec_done(rec_done), .rec_ok(rec_ok), .rec_small(rec_small),
+        .rec_start(rec_start), .rec_try(rec_try), .rec_done(rec_done), .rec_ok(rec_ok), .rec_small(rec_small), .rec_flat(rec_flat),
         .rec_digit(rec_digit), .ink_clr(calc_clr), .busy(calc_busy),
         .last_digit(last_digit), .empty(empty), .has_ans(has_ans), .msg(msg), .expr(expr), .ans(ans));
 
@@ -273,7 +275,7 @@ module top #(
     wire       tx_v, tx_busy;
     wire [7:0] tx_d;
     uart_dump u_dump (
-        .clk(clk), .rst(rst), .save(save_req), .dig(rec_done && !rec_small),
+        .clk(clk), .rst(rst), .save(save_req), .dig(rec_done && !rec_small && (rec_ok || !rec_try)),
         .dig_res({~rec_ok, 3'd0, rec_digit}), .saving(saving),
         .ink_addr(dump_addr), .ink_q(dd_qa), .img_addr(img_addr), .img_q(img_q),
         .tx_v(tx_v), .tx_d(tx_d), .tx_busy(tx_busy));
@@ -281,13 +283,16 @@ module top #(
         .clk(clk), .rst(rst), .valid(tx_v), .data(tx_d), .busy(tx_busy), .txd(uart_txd));
 
     // ------------------------------------------------------------------ 畫面下方的文字
-    wire [15:0]  th_bcd, focus_bcd;
+    wire [15:0]  th_bcd, focus_bcd, temp_bcd;
+    wire [7:0]   temp;
+    chip_temp #(.PERIOD(MS_CYC * 100)) u_temp (.clk(clk), .rst(rst), .temp(temp));
     wire [383:0] text;
     bin2bcd u_b0 (.clk(clk), .rst(rst), .bin({6'd0, th}), .bcd(th_bcd));
     bin2bcd u_b1 (.clk(clk), .rst(rst), .bin(focus), .bcd(focus_bcd));
+    bin2bcd u_b2 (.clk(clk), .rst(rst), .bin((temp > 8'd99) ? 14'd99 : {6'd0, temp}), .bcd(temp_bcd));      // 畫面只有兩位數
     ui_text u_txt (
-        .clk(clk), .mode(mode), .setup(setup), .saving(saving), .no_sig(no_sig), .vis(vis), .pen(pen), .fresh(fresh), .armed(armed), .ink(ink),
-        .pen_btn(sw_s[0]), .on_key(cell_id != 4'd15), .tcol(tcol), .th_bcd(th_bcd[11:0]), .focus_bcd(focus_bcd),
+        .clk(clk), .mode(mode), .setup(setup), .saving(saving), .no_sig(no_sig), .vis(vis), .pen(pen), .fresh(fresh), .armed(armed), .stuck(stuck), .ink(ink),
+        .pen_btn(sw_s[0]), .on_key(cell_id != 4'd15), .tcol(tcol), .th_bcd(th_bcd[11:0]), .focus_bcd(focus_bcd), .temp_bcd(temp_bcd[7:0]),
         .expr(expr), .ans(ans), .empty(empty), .has_ans(has_ans), .msg(msg), .text(text));
 
     // ------------------------------------------------------------------ HDMI

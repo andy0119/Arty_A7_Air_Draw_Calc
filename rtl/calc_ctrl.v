@@ -9,6 +9,7 @@ module calc_ctrl (
     input  wire         clk,
     input  wire         rst,
     input  wire         recog_req,
+    input  wire         recog_last,    // 0 = 先試試看，沒把握就留著筆跡 (可能還沒寫完)
     input  wire         key_v,
     input  wire [2:0]   key,           // 1 加 2 減 3 乘 4 除 5 等於 6 小數點
     input  wire         key_back,
@@ -16,9 +17,11 @@ module calc_ctrl (
     input  wire         ink,
     input  wire         eng_busy,
     output reg          rec_start,
+    output reg          rec_try,       // 這次辨識只是先試試看，要很有把握才接受
     input  wire         rec_done,
     input  wire         rec_ok,
     input  wire         rec_small,
+    input  wire         rec_flat,
     input  wire [3:0]   rec_digit,
     output reg          ink_clr,
     output wire         busy,
@@ -40,6 +43,7 @@ module calc_ctrl (
     reg [2:0]  op;                     // 0 = 還沒選
     reg        has_r;
     reg [2:0]  pend;                   // 辨識或計算完要套用的按鍵
+    reg        just;                   // 上一件事是手寫的數字: 接著認不出來的橫線是那個字晚補的筆劃 (例如 7 或 5 的橫線)
     assign empty   = (a_n == 4'd0);
     assign has_ans = has_r;
 
@@ -105,7 +109,7 @@ module calc_ctrl (
         if (rst) begin
             st <= S_IDLE; last_digit <= 4'd0; pend <= 3'd0; msg <= 3'd0;
             {a_d, a_n, a_s, a_dot, a_neg} <= 48'd0; {b_d, b_n, b_s, b_dot} <= 47'd0;
-            op <= 3'd0; has_r <= 1'b0;
+            op <= 3'd0; has_r <= 1'b0; rec_try <= 1'b0; just <= 1'b0;
         end else begin
             if (ed && sel)  begin b_d <= nd; b_n <= nn; b_s <= ns; b_dot <= ndot; end
             if (ed && !sel) begin a_d <= nd; a_n <= nn; a_s <= ns; a_dot <= ndot; if (nn == 4'd0) a_neg <= 1'b0; end
@@ -114,24 +118,26 @@ module calc_ctrl (
                     if (key_clr || key_back || key_v || (recog_req && ink)) msg <= 3'd0;
                     if (key_clr) begin
                         {a_d, a_n, a_s, a_dot, a_neg} <= 48'd0; {b_d, b_n, b_s, b_dot} <= 47'd0;
-                        op <= 3'd0; has_r <= 1'b0; ink_clr <= 1'b1;
+                        op <= 3'd0; has_r <= 1'b0; ink_clr <= 1'b1; just <= 1'b0;
                     end else if (key_back) begin
+                        just <= 1'b0;
                         if (ink)                     ink_clr <= 1'b1;      // 先擦掉還沒辨識的筆跡
                         else if (has_r)              has_r <= 1'b0;
                         else if (sel && b_n == 4'd0) op <= 3'd0;           // 其餘由 ed_back 處理
                     end else if (key_v) begin
-                        pend <= key; st <= ink ? S_WAIT : S_KEY;
+                        pend <= key; st <= ink ? S_WAIT : S_KEY; rec_try <= 1'b0;
                     end else if (recog_req && ink) begin
-                        pend <= 3'd0; st <= S_WAIT;
+                        pend <= 3'd0; st <= S_WAIT; rec_try <= !recog_last;
                     end
                 end
                 S_WAIT: if (!eng_busy) begin rec_start <= 1'b1; st <= S_REC; end
                 S_REC: if (rec_done) begin
-                    ink_clr <= 1'b1; st <= S_KEY;
-                    if (rec_small) begin end                               // 不小心點到: 擦掉就好
-                    else if (!rec_ok) begin msg <= 3'd1; pend <= 3'd0; end
-                    else begin
-                        last_digit <= rec_digit;
+                    st <= S_KEY; ink_clr <= rec_ok || rec_small || !rec_try;
+                    if (rec_small || (rec_try && !rec_ok)) begin end       // 不小心點到: 擦掉就好；先試試看: 留著筆跡，等使用者寫完
+                    else if (!rec_ok) begin                                // 晚補的橫線: 擦掉就好
+                        if (!(just && rec_flat)) begin msg <= 3'd1; pend <= 3'd0; end
+                    end else begin
+                        last_digit <= rec_digit; just <= 1'b1;
                         if (has_r) begin                                   // 答案之後寫數字 = 新算式
                             {a_d, a_n, a_s, a_dot, a_neg} <= {36'd0, rec_digit, 4'd1, 2'd0, 1'b0, 1'b0};
                             {b_d, b_n, b_s, b_dot} <= 47'd0; op <= 3'd0; has_r <= 1'b0;
@@ -139,7 +145,7 @@ module calc_ctrl (
                     end
                 end
                 S_KEY: begin                                               // 套用按鍵
-                    st <= S_IDLE; pend <= 3'd0;
+                    st <= S_IDLE; pend <= 3'd0; if (pend != 3'd0) just <= 1'b0;
                     if (pend == K_DOT) begin
                         if (has_r) begin                                   // 新算式，從 0. 開始
                             {a_d, a_n, a_s, a_dot, a_neg} <= {40'd0, 4'd1, 2'd0, 1'b1, 1'b0};

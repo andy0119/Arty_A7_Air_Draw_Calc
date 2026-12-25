@@ -38,6 +38,10 @@ def top(seed, sw):
     return dict(tb='tb_top', skip=['clk_gen'], extra=['stubs_clock'], gen=['gen_scene.py', '{d}', str(seed), str(sw)])
 
 
+def camera(part):
+    return dict(tb='tb_camera', skip=DISPLAY, extra=['stubs_display', 'ov5640_model'], files={'part.txt': str(part)})
+
+
 def png_check(d):
     """把模擬中序列埠送出的資料交給 tools/receive.py，確認存成的 PNG 和傳出的畫布相同"""
     b = bytes(int(x, 16) for x in open(os.path.join(d, 'uart.hex')))
@@ -68,7 +72,14 @@ TESTS = {
     'recog1': (rec(1), '數字辨識: 和 Python 模型逐位元比對'),
     'recog2': (rec(2), '同上，另一組筆跡'),
     'marker': (dict(tb='tb_marker', only=['marker_detect', 'bg_mask', 'blob_tracker']), '找色筆: 形狀、尺寸、忽略不動的背景'),
+    'temp': (dict(tb='tb_temp', only=['chip_temp']), '晶片溫度換算'),
     'cam_init': (dict(tb='tb_cam_init', skip=DISPLAY, extra=['stubs_display']), '相機開機: 自動判斷接法、寫入設定、斷線重試'),
+    'cam_map0': (camera(0), '相機模型接上整顆設計: 從上電到看見色筆'),
+    'cam_again': (camera(1), '同上，隨時按下重新初始化都能恢復'),
+    'cam_map1': (camera(2), '同上，上下兩排腳位對調'),
+    'cam_power': (camera(3), '同上，相機瞬間斷電後自己恢復'),
+    'cam_nack': (camera(4), '同上，相機偶爾或完全不回應時會重試，腳位不會對撞'),
+    'cam_plug': (camera(5), '同上，開機後才插上相機'),
     'top': (top(1, 0), '整條路徑: 相機腳位 -> HDMI 腳位 (鏡像)'),
     'top_rot': (top(2, 6), '同上，畫面轉 180 度'),
     'top_setup': (top(3, 8), '同上，設定模式'),
@@ -77,8 +88,11 @@ TESTS = {
     'ui_calc3': (ui('calc', 3), '同上，另一種筆跡'),
     'ui_shake1': (ui('calc', 4, 1), '同上，手會抖、反應有快有慢'),
     'ui_shake2': (ui('calc', 6, 2), '同上，抖得更厲害'),
+    'ui_fast': (ui('fast', 1, 1), '空中操作: 寫完不等辨識，直接去選符號'),
     'ui_rest1': (ui('rest', 1), '空中操作: 寫字前先停頓，移到起筆點的線自動消失'),
     'ui_rest2': (ui('rest', 2, 1), '同上，手會抖'),
+    'ui_edge': (ui('edge'), '空中操作: 第二筆就在旁邊、斜橫線、筆劃稍微超出畫布'),
+    'ui_btn': (ui('btn', 1, 1), '空中操作: 按 BTN0 下筆，線條不會自動丟掉'),
     'ui_edit': (ui('edit'), '空中操作: 小數點、退格、除以 0、清除'),
     'ui_doodle': (ui('doodle'), '空中操作: 選色、粗細、畫圖、橡皮擦、路過不留線'),
     'ui_undo': (ui('undo'), '空中操作: 復原最後一筆 (包含橡皮擦)'),
@@ -96,11 +110,12 @@ def vivado():
 
 
 def call(cmd, cwd, limit):
-    """執行並回傳輸出；逾時就停掉這個程序和它的子程序"""
+    """執行並回傳輸出；失敗時多一行 ERROR，逾時就停掉這個程序和它的子程序"""
     env = {**os.environ, 'PYTHONIOENCODING': 'utf-8'}
     p = subprocess.Popen(cmd, cwd=cwd, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding='utf-8', errors='replace')
     try:
-        return p.communicate(timeout=limit)[0]
+        out = p.communicate(timeout=limit)[0]
+        return out + (f'\nERROR: {os.path.basename(cmd[0])} 結束代碼 {p.returncode}\n' if p.returncode else '')
     except subprocess.TimeoutExpired:
         subprocess.run(['taskkill', '/T', '/F', '/PID', str(p.pid)], capture_output=True)
         return p.communicate()[0] + f'\nTIMEOUT ({limit} s)\n'
@@ -109,9 +124,13 @@ def call(cmd, cwd, limit):
 def run(name, xbin, limit, define=()):
     t0, t = time.time(), TESTS[name][0]
     d = os.path.join(ROOT, 'build', 'sim', name)
+    shutil.rmtree(d, ignore_errors=True)                                          # 不能用到上次留下來的測試資料
     os.makedirs(d, exist_ok=True)
     for f in glob.glob(os.path.join(ROOT, 'rtl', '*.mem')):
         shutil.copy(f, d)
+    for f, s in t.get('files', {}).items():
+        with open(os.path.join(d, f), 'w') as h:
+            h.write(s)
     out = ''
     if 'gen' in t:
         out += call([sys.executable, os.path.join(ROOT, 'tools', t['gen'][0])] + [a.format(d=d) for a in t['gen'][1:]], d, limit)
@@ -134,7 +153,7 @@ def run(name, xbin, limit, define=()):
     shutil.rmtree(os.path.join(d, 'xsim.dir'), ignore_errors=True)
     with open(os.path.join(d, 'result.log'), 'w', encoding='utf-8') as f:
         f.write(out + '\n')
-    ok = any(x.startswith('PASS') for x in out.splitlines()) and not any(x.startswith(('FAIL', 'TIMEOUT', 'ERROR')) for x in out.splitlines())
+    ok = any(x.startswith('PASS') for x in out.splitlines()) and not any(x.startswith(('FAIL', 'TIMEOUT', 'ERROR')) or 'cannot be opened' in x for x in out.splitlines())
     return name, ok, time.time() - t0, out
 
 

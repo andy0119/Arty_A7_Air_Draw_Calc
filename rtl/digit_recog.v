@@ -7,7 +7,7 @@
 //   第 1 層 5x5 卷積，10x10    -> NN_C2 張圖，ReLU，2x2 取最大 -> 5x5
 //   第 2 層 全連接，25*NN_C2   -> NN_FC，ReLU
 //   第 3 層 全連接，NN_FC      -> 10 個分數
-//   輸出分數最高的數字；與第二名差距小於 NN_THR，或筆跡太小時 ok = 0
+//   輸出分數最高的數字；與第二名差距小於 NN_THR (strict = 1 時 3 倍)，或筆跡太小時 ok = 0
 //
 //   四層共用 8 個乘加器：同一個輸入同時乘上 8 組權重，一次算出 8 個輸出。
 //   每個輸出 = 限制在 0..255 ((權重 * 輸入的總和 + 偏權) >> NN_SHn)
@@ -17,12 +17,14 @@ module digit_recog (
     input  wire        clk,
     input  wire        rst,
     input  wire        start,
+    input  wire        strict,      // 1 = 可能還沒寫完，要很有把握才算 ok
     input  wire [8:0]  bx0, bx1,
     input  wire [7:0]  by0, by1,
     output wire        busy,
     output reg         done,
     output reg         ok,
     output reg         tiny,        // 筆跡太小，當成不小心點到
+    output reg         flat,        // 扁平的筆跡 (寬 >= 高的 1.5 倍)，幾乎不會是完整的數字
     output reg  [3:0]  digit,
     // 畫布讀取 (位址後 2 個時脈有資料)
     output reg  [16:0] ink_addr,
@@ -201,7 +203,7 @@ module digit_recog (
         done <= 1'b0;
         if (rst) begin
             st <= S_IDLE; v <= 5'd0; fst <= 5'd0; lst <= 5'd0; rv <= 5'd0; rf <= 5'd0; rl <= 6'd0; wt <= 5'd0;
-            ok <= 1'b0; tiny <= 1'b0;
+            ok <= 1'b0; tiny <= 1'b0; flat <= 1'b0;
             lay <= 2'd0; ci <= 10'd0; kx <= 3'd0; ky <= 3'd0; sp <= 2'd0; px <= 4'd0; py <= 4'd0; g <= 4'd0;
             wa <= 0; wbase <= 0;
         end else begin
@@ -223,7 +225,7 @@ module digit_recog (
 
             case (st)
                 S_IDLE: if (start) begin
-                    s  <= (w > h) ? w[8:0] : h[8:0];
+                    s  <= (w > h) ? w[8:0] : h[8:0]; flat <= ({w[8:0], 1'b0} >= h + {h[8:0], 1'b0});
                     ccx <= ({1'b0, bx0} + {1'b0, bx1} + 10'd1) << 14;
                     ccy <= ({2'b0, by0} + {2'b0, by1} + 10'd1) << 14;
                     st <= S_SETUP;
@@ -269,7 +271,7 @@ module digit_recog (
                     end
                 end
                 default: begin
-                    ok <= (gap >= NN_THR) && (s >= 9'd24); tiny <= (s < 9'd24);
+                    ok <= (gap >= (strict ? 3 * NN_THR : NN_THR)) && (s >= 9'd24); tiny <= (s < 9'd24);
                     done <= 1'b1; st <= S_IDLE;
                 end
             endcase
