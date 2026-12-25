@@ -3,9 +3,10 @@
 統計「在空中寫一次數字，就被正確認出」的比例，包含手抖、下筆、提筆、等待時間的影響。
 
   python tools/ui_model.py [字數] [手抖程度 0-3]          預設 1000 個字，手抖程度 1 (一般) 和 2 (抖得厲害)
+  python tools/ui_model.py --manual [字數] [手抖程度]     改用使用手冊建議的寫法
   python tools/ui_model.py --rtl [字數] [手抖程度]        同樣的操作也用電路模擬跑一次，逐字比對 (需要 Vivado)
 
-用的是沒有參與訓練的人寫的字，要先執行 python tools/datasets.py 下載。
+除了 --manual，用的都是沒有參與訓練的人寫的字，要先執行 python tools/datasets.py 下載。
 這是算術模式的快速模型，規則和 rtl/ui_ctrl.v、rtl/calc_ctrl.v 相同，但每秒可以跑幾百個字，
 所以要調整下筆、提筆的規則時，可以先改這裡的數字看效果，再改電路。
 """
@@ -214,17 +215,21 @@ def replay(w):
     return out[1:]
 
 
-def script(n, shake, seed):
-    """劇本: 切換到算術模式，然後一個一個寫真人的字，寫完等 3.2 秒再檢查並清除"""
+def script(n, shake, seed, manual=False):
+    """劇本: 切換到算術模式，然後一個一個寫真人的字 (manual = 手冊建議的寫法)，寫完等 3.2 秒再檢查並清除"""
     import datasets as D
+    import gen_manual as M
     import gen_play as P
     g = np.random.default_rng(seed)
-    data = [(d, s) for d, s, _ in D.pendigits('tes')] + [(d, s) for d, s, _ in D.uji()[1]] * 9
+    if manual:
+        data = [(d, [s * 100 for s in st]) for d, st in M.shapes().items()]
+    else:
+        data = [(d, s) for d, s, _ in D.pendigits('tes')] + [(d, s) for d, s, _ in D.uji()[1]] * 9
     p = P.Play(seed, shake)
     p.stay(.4); p.bottom(0); p.check(1)
     for _ in range(n):
         d, st = data[g.integers(len(data))]
-        st = T.human(st, g, .5)
+        st = T.human(st, g, 1. if manual else .5)
         if np.abs(st[0][0] * 2 - p.p).max() < 44:               # 起點就在現在的位置旁邊: 看到提示後先移開
             p.go(p.p[0] + (90 if p.p[0] < 320 else -90), p.p[1])
         p.strokes(st); p.stay(3.2); p.check(1, str(d)); p.button(2)
@@ -256,6 +261,7 @@ def rtl(n, shake):
 def main():
     sys.stdout.reconfigure(encoding='utf-8')
     a = sys.argv[1:]
+    manual = a[:1] == ['--manual'] and bool(a.pop(0))
     if a[:1] == ['--play']:
         script(*map(int, a[2:5])).save(os.path.join(a[1], 'play.hex'))
     elif a[:1] == ['--rtl']:
@@ -263,7 +269,7 @@ def main():
     else:
         n = int(a[0]) if a else 1000
         for shake in [int(a[1])] if len(a) > 1 else [1, 2]:
-            show(f'手抖程度 {shake}', [r for k in range(0, n, 100) for r in replay(script(min(100, n - k), shake, 1000 + k).w)])
+            show(f'手抖程度 {shake}', [r for k in range(0, n, 100) for r in replay(script(min(100, n - k), shake, 1000 + k, manual).w)])
 
 
 if __name__ == '__main__':

@@ -6,7 +6,7 @@
 
 1. sim/tb_ui.v 跑整段操作 (停留選取、下筆、筆刷、數字辨識、計算)，每秒存下 5 次畫面狀態
 2. sim/tb_demo.v 用顯示電路把每個狀態轉成 HDMI 影格，相機畫面由 gen_scene.py 畫出
-3. 合成 GIF，每張只存和前一張不同的部分
+3. 合成 GIF，每張只存和前一張不同的部分；使用手冊的步驟圖 (gen_manual.py) 要用的影格另外存在 build/demo/
 """
 import os
 import shutil
@@ -17,9 +17,11 @@ from concurrent.futures import ThreadPoolExecutor
 
 import numpy as np
 
+import gen_manual as M
 import gen_pictures as G
 import gen_play as P
 import gen_scene as S
+import receive
 import run_tests as R
 
 DIR = os.path.join(R.ROOT, 'build', 'sim', 'demo')
@@ -186,6 +188,9 @@ def main():
         r = list(ex.map(render, [(c.tolist(), tips, xbin) for c in np.array_split(np.arange(len(tips)), JOBS)]))
     frames = sum(r, [])
     print(f'HDMI 影格完成，{time.time() - t0:.0f} 秒', flush=True)
+    os.makedirs(os.path.join(R.ROOT, 'build', 'demo'), exist_ok=True)
+    for k, _ in M.STEPS:
+        receive.write_png(os.path.join(R.ROOT, 'build', 'demo', f'{k}.png'), frames[k])
     path = os.path.join(R.ROOT, 'docs', 'images', 'demo.gif')
     os.makedirs(os.path.dirname(path), exist_ok=True)
     write_gif(path, frames, 100 * SHOTS // P.FPS, 250)
