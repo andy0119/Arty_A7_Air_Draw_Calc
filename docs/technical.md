@@ -15,21 +15,19 @@
 
 ```mermaid
 flowchart LR
-  CAM[OV5640 相機] --> CAP[cam_capture<br>擷取 640x480]
-  CAP --> DET[marker_detect<br>判斷顏色]
-  DET --> BG[bg_mask<br>忽略不動的背景]
-  BG --> TRK[blob_tracker<br>找出筆尖]
-  TRK --> UI[ui_ctrl<br>游標、下筆、選取]
-  UI --> PEN[pen_draw<br>筆刷]
-  PEN --> INK[(畫布)]
-  INK --> REC[digit_recog<br>神經網路辨識]
-  REC --> CALC[calc_ctrl + calc_core<br>計算機]
-  CAP --> FB[(cam_fb<br>影格緩衝)]
-  FB --> SCR[screen<br>合成畫面]
-  INK --> SCR
-  CALC --> SCR
-  UI --> SCR
-  SCR --> PHY[hdmi_phy] --> MON[螢幕]
+  subgraph S1 [1. 找筆尖]
+    direction TB
+    CAP[cam_capture<br>擷取 640x480] --> DET[marker_detect<br>判斷顏色] --> BG[bg_mask<br>忽略不動的背景] --> TRK[blob_tracker<br>找出筆尖]
+  end
+  subgraph S2 [2. 畫圖與計算]
+    direction TB
+    UI[ui_ctrl<br>游標、下筆、選取] --> PEN[pen_draw、ink_mem<br>筆刷與畫布] --> REC[digit_recog<br>神經網路辨識] --> CALC[calc_ctrl、calc_core<br>計算機]
+  end
+  subgraph S3 [3. 顯示]
+    direction TB
+    FB[cam_fb<br>影格緩衝] --> SCR[screen<br>合成畫面] --> PHY[hdmi_phy<br>HDMI 輸出]
+  end
+  CAM[OV5640 相機] --> S1 --> S2 --> S3 --> MON[螢幕]
 ```
 
 - **找筆尖**：每個像素用色相和飽和度判斷，不看亮度，所以燈光變化的影響比較小。符合的像素一邊輸入一邊連成色塊，不必先存整張圖；太大的（衣服、牆壁）和不會動的（背景物品）都會排除。
@@ -64,12 +62,12 @@ flowchart LR
 
 | 資源 | 使用 | 全部 | 比例 |
 |---|---|---|---|
-| LUT | 9,811 | 63,400 | 15% |
-| 暫存器 | 6,497 | 126,800 | 5% |
+| LUT | 9,808 | 63,400 | 15% |
+| 暫存器 | 6,496 | 126,800 | 5% |
 | Block RAM | 100.5 | 135 | 74% |
 | DSP 乘法器 | 16 | 240 | 7% |
 
-- 系統時脈 100 MHz（每個週期 10 ns），最慢的路徑還有 1.6 ns 餘裕。
+- 系統時脈 100 MHz（每個週期 10 ns），最慢的路徑還有 0.9 ns 餘裕（以最高溫、最低電壓估算）。
 - Vivado 估計功耗約 0.48 W，晶片溫度約 27 °C（室溫 25 °C），不用散熱片。
 - Block RAM 用得最多，主要是存一張 640x480 的彩色畫面。
 
