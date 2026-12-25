@@ -206,6 +206,7 @@ module screen #(parameter integer UW = 429)(
     wire        blk3 = mode && (cel3 == 4'd9 || cel3 == 4'd10);         // 算術模式沒有第 9、10 格
     wire        dim3 = (cel3 == 4'd10) && !undo_ok;                     // 沒有可以復原的筆劃: 變暗
     reg         ov4, ov5;                                               // 1 = 蓋掉底下的畫面
+    reg         hol4, hol5;                                             // 1 = 提筆時的游標中心: 不畫筆跡，停在自己畫的線上也看得出是空心
     reg  [23:0] oc4, oc5;
     always @(posedge clk) begin
         ov4 <= 1'b0; oc4 <= 24'h14181C;
@@ -226,6 +227,7 @@ module screen #(parameter integer UW = 429)(
             else if (core3 && fill3) begin ov4 <= 1'b1; oc4 <= mode ? 24'hFFFFFF : pcol(color); end
         end
         ov5 <= ov4; oc5 <= oc4;
+        hol4 <= vis && core3 && !pen; hol5 <= hol4;
     end
 
     // ---------------------------------------------------------------- 第 6 級: 合成與同步訊號
@@ -237,7 +239,7 @@ module screen #(parameter integer UW = 429)(
     wire [23:0] cam = ns_s[1] ? 24'h101850 : cam_rgb;
     wire [23:0] bg  = (mode && !setup) ? {1'b0, cam[23:17], 1'b0, cam[15:9], 1'b0, cam[7:1]} : cam;   // 算術模式背景調暗
     wire [23:0] ink = mode ? 24'hFFFFFF : pcol(ic5 - 2'd1);
-    wire [4:0]  al  = setup ? 5'd0 : ia5;
+    wire [4:0]  al  = (setup || hol5) ? 5'd0 : ia5;
     function [7:0] mix(input [7:0] a, input [7:0] b, input [4:0] k);    // a*(1-k/16) + b*k/16
         reg [12:0] s;
         begin s = a * (5'd16 - k) + b * k; mix = s[11:4]; end

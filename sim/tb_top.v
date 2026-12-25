@@ -2,7 +2,7 @@
 // ---------------------------------------------------------------------------
 // tb_top : 整顆 top，影像從相機腳位送進去，再從 HDMI 腳位解碼回來
 //   需要 cam.hex、expect.hex: python tools/gen_scene.py <資料夾> [種子] [開關值]
-//   檢查: 找到的筆尖位置、TMDS 對齊與正負端互補、640x480@60 時序、畫面和原圖的誤差、游標、LED、相機斷線
+//   檢查: 找到的筆尖位置、TMDS 對齊與正負端互補、640x480@60 時序、畫面和原圖的誤差、游標 (提筆時是空心)、LED、相機斷線
 //   相機的 HREF 與 VSYNC 會隨機加上短暫的突波 (排線干擾)，畫面不能因此錯位
 //   解碼出來的畫面存成 frame.ppm
 //   相機的 SCCB 設定流程由 tb_cam_init 測，這裡用 force 跳過；時脈由 stubs_clock.v 提供
@@ -95,7 +95,7 @@ module tb_top;
         end
     endtask
 
-    reg [11:0] o; reg [15:0] c; reg [23:0] q; real sse, sy, dy; integer f, n, cx, cy, white, dr, dg, db;
+    reg [11:0] o; reg [15:0] c; reg [23:0] q; real sse, sy, dy; integer f, n, cx, cy, white, in_c, out_c, dr, dg, db;
     initial begin
         $readmemh("cam.hex", cam); $readmemh("expect.hex", ex); sw = ex[3][3:0];
         force dut.init_done = 1'b1; force dut.chip_id = 16'h5640; force dut.sccb_err = 8'd0;
@@ -107,6 +107,9 @@ module tb_top;
         chk("marker found", dut.dv, 1, 1); chk("glitches on HREF / VSYNC", ng, 100, 100000);
         cx = fx ? 639 - ex[0] : ex[0]; cy = fy ? 479 - ex[1] : ex[1];
         chk("cursor x - expected", dut.cur_x - cx, -3, 3); chk("cursor y - expected", dut.cur_y - cy, -3, 3);
+        // 游標底下先放一塊筆跡 (半徑 17 點)
+        for (j = 0; j < 240; j = j + 1) for (i = 0; i < 320; i = i + 1)
+            if ((2*i - dut.cur_x) ** 2 + (2*j - dut.cur_y) ** 2 <= 289) dut.u_doodle.mem[j * 320 + i] = 2'd1;
         // 2. 顯示端直接跳到第 474 列 (不必等第一張空畫面)，從這次 vsync 收到下一次 vsync
         dut.u_scr.vc = 10'd474; dut.u_scr.va = 10'd474; dut.u_clk.on_pix = 1; dut.u_clk.on_ser = 1; on = 1;
         wait (dut.u_scr.vc == 10'd482); dut.u_clk.on_sys = 0;
@@ -133,6 +136,12 @@ module tb_top;
         for (j = -14; j <= 14; j = j + 1) for (i = -14; i <= 14; i = i + 1)
             if (i*i + j*j >= 144 && i*i + j*j < 210 && cx + i >= 0 && cx + i < 640) white = white + (img[(cy + j) * 640 + cx + i] == 24'hFFFFFF);
         $display("     cursor ring: %0d white pixels", white);
+        // 還沒下筆 = 空心: 圈外看得到底下的筆跡，圈內看不到 (設定模式不顯示筆跡)
+        in_c = 0; out_c = 0; cx = dut.cur_x; cy = dut.cur_y;
+        for (j = -17; j <= 17; j = j + 1) for (i = -17; i <= 17; i = i + 1) if (img[(cy + j) * 640 + cx + i] == 24'hFF3838) begin
+            if (i*i + j*j < 100) in_c = in_c + 1; else if (i*i + j*j >= 256) out_c = out_c + 1;
+        end
+        chk("ink inside the hollow cursor", in_c, 0, 0); chk("ink around the cursor", out_c, sw[3] ? 0 : 30, sw[3] ? 0 : 200);
         // LED (RGB LED 只亮 1/16 的時間)
         o = 0; repeat (32) @(posedge clk) o = o | {l0, l1, l2, l3};
         chk("LD0 green (camera ok)", o[11:9], 3'b010, 3'b010); chk("LD2 blue (marker seen)", o[5:3], 3'b001, 3'b001);
