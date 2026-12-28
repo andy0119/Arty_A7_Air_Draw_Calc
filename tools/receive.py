@@ -4,6 +4,7 @@
 
   pip install pyserial numpy
   python tools/receive.py COM4                # 塗鴉模式選「存圖」-> 存成 PNG
+  python tools/receive.py --auto              # 自己找板子，拔掉再插回來會繼續接收 (tools/autostart.ps1 設定登入後自動執行)
   python tools/receive.py COM4 --label 7      # 算術模式一直寫 7 -> 收集成訓練樣本
   python tools/receive.py --file putty.log    # 轉換 PuTTY 存下的紀錄 (Logging 選 All session output)，不需要 pyserial
 
@@ -75,14 +76,57 @@ def packets(read):
             yield kind, data
 
 
+def save_drawing(out, data, count):
+    os.makedirs(out, exist_ok=True)
+    path = os.path.join(out, time.strftime('drawing_%Y%m%d_%H%M%S') + f'_{count}.png')
+    write_png(path, decode_drawing(data))
+    return os.path.abspath(path)
+
+
+def auto(out):
+    """一直等板子: 找到 Arty 的序列埠就接收，拔掉或被其他程式占用時每 2 秒再試。紀錄寫在 receive.log"""
+    import serial
+    from serial.tools import list_ports
+    os.makedirs(out, exist_ok=True)
+
+    def log(s):
+        with open(os.path.join(out, 'receive.log'), 'a', encoding='utf-8') as f:
+            f.write(time.strftime('%Y-%m-%d %H:%M:%S ') + s + '\n')
+        if sys.stdout:
+            print(s, flush=True)
+
+    log('開始等待板子')
+    count = 0
+    while True:
+        for p in [p.device for p in list_ports.comports() if (p.vid, p.pid) == (0x0403, 0x6010)]:      # Arty 上的 USB 晶片
+            try:
+                with serial.Serial(p, 921600) as port:
+                    log(f'已連上 {p}')
+                    for kind, data in packets(port.read):
+                        if kind == 'DIG':
+                            log(f'辨識結果 {data[0] & 15}' + (' (沒把握)' if data[0] & 128 else ''))
+                        else:
+                            count += 1
+                            log('已儲存 ' + save_drawing(out, data, count))
+                log(f'{p} 中斷')
+            except serial.SerialException as e:
+                if 'could not open' not in str(e):                       # 打不開 = 其他程式正在使用，安靜地再試
+                    log(f'{p} 中斷')
+        time.sleep(2)
+
+
 def main():
-    sys.stdout.reconfigure(encoding='utf-8')
+    if sys.stdout:                                      # 用 pythonw 在背景執行時沒有輸出視窗
+        sys.stdout.reconfigure(encoding='utf-8')
     ap = argparse.ArgumentParser(description="接收 FPGA 傳來的塗鴉與數字")
     ap.add_argument('port', nargs='?', help="序列埠，例如 COM4")
     ap.add_argument('--file', help="改成讀取存下來的資料檔")
     ap.add_argument('--out', default=os.path.join(ROOT, 'drawings'), help="圖片存放的資料夾")
     ap.add_argument('--label', type=int, choices=range(10), help="目前正在寫的數字 (收集樣本用)")
+    ap.add_argument('--auto', action='store_true', help="自己找板子並一直接收")
     a = ap.parse_args()
+    if a.auto:
+        return auto(a.out)
     if a.file:
         src = open(a.file, 'rb')
     elif a.port:
@@ -93,7 +137,7 @@ def main():
         try:
             src = serial.Serial(a.port, 921600)
         except serial.SerialException as e:
-            sys.exit(f"打不開 {a.port}，請確認編號正確、沒有其他程式 (PuTTY 等) 正在使用\n{e}")
+            sys.exit(f"打不開 {a.port}，請確認編號正確、沒有其他程式 (PuTTY、自動接收等) 正在使用\n{e}")
         print("等待 FPGA 傳資料，按 Ctrl+C 結束")
     else:
         ap.error("請指定序列埠 (例如 COM4) 或 --file")
@@ -104,10 +148,7 @@ def main():
             for kind, data in packets(port.read):
                 if kind != 'DIG':
                     count += 1
-                    os.makedirs(a.out, exist_ok=True)
-                    path = os.path.join(a.out, time.strftime('drawing_%Y%m%d_%H%M%S') + f'_{count}.png')
-                    write_png(path, decode_drawing(data))
-                    print("已儲存", os.path.abspath(path))
+                    print("已儲存", save_drawing(a.out, data, count))
                 else:
                     img = np.frombuffer(data[1:], np.uint8).reshape(20, 20)
                     print('\n'.join(''.join(' .:*#'[min(4, (v + 3) // 4)] for v in r) for r in img))

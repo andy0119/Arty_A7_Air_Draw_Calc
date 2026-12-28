@@ -273,15 +273,28 @@ flowchart LR
 
 ## 10. 把塗鴉存到電腦（選用）
 
-1. 電腦安裝 Python，再執行 `pip install pyserial numpy`。
-2. 打開裝置管理員 → 連接埠，找到 **USB Serial Port (COMx)**，記下編號。
-3. 在專案資料夾執行（把 COM4 換成自己的編號）：
+板子只是把圖從 USB 線送出去，電腦要有程式在接收，圖才會存下來。先安裝 Python，再執行 `pip install pyserial numpy`，然後選一種方式：
+
+**自動接收（建議）**：在專案資料夾執行一次，以後登入 Windows 就會自動在背景等板子，拔掉 USB 再插回來也會繼續接收。
+
+```powershell
+powershell -ExecutionPolicy Bypass -File tools/autostart.ps1
+```
+
+看到 `AUTOSTART_OK` 就是成功，之後只要在塗鴉模式選「存圖」。接收紀錄在 `drawings/receive.log`。它會占用板子的序列埠，要用 PuTTY 或不想用了，就在同一個指令最後加上 `-Remove` 取消。專案資料夾搬到別的位置後，要重新執行一次。
+
+**需要時才接收**：
+
+1. 打開裝置管理員 → 連接埠，找到 **USB Serial Port (COMx)**，記下編號。
+2. 在專案資料夾執行（把 COM4 換成自己的編號）：
 
    ```powershell
    python tools/receive.py COM4
    ```
 
-4. 在塗鴉模式選「存圖」。圖片會存到 `drawings/` 資料夾，是 1280x640、白底的 PNG，只有塗鴉，沒有相機畫面。
+3. 在塗鴉模式選「存圖」。
+
+圖片會存到 `drawings/` 資料夾，是 1280x640、白底的 PNG，只有塗鴉，沒有相機畫面。
 
 不想裝 pyserial 時，也可以用 PuTTY 接收：速度設 921600，Logging 選「All session output」，記錄檔存成專案資料夾裡的 `putty.log`。存圖之後關掉 PuTTY，再執行 `python tools/receive.py --file putty.log`。
 
