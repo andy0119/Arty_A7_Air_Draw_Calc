@@ -2,12 +2,13 @@
 // ---------------------------------------------------------------------------
 // screen : 640x480 @ 60 Hz 畫面合成
 //   疊圖順序: 游標 > 工具列 > 筆跡 (邊緣平滑) > 相機畫面
-//   每格 80x80 點: 上排 8 格 (格號 0..7)，下排左邊 3 格 (8, 9, 10)，其餘是兩行文字
+//   每格 80x80 點: 上排 8 格 (格號 0..7)；下排塗鴉模式有 7 格 (8..14)，最右邊一格是提示；
+//                 算術模式只有左邊 1 格 (8)，其餘是兩行文字
 //   ui 匯流排來自系統時脈域: 每張畫面結束前 4 列翻轉 ui_req，系統端收到後放上最新狀態，
 //   這裡在垂直遮沒開始時 (約 0.13 ms 後，資料早已穩定) 鎖存，整張畫面都不變，不會撕裂
 //   管線共 6 級: 相機 5 級；筆跡用提早 2 點的位址，在第 5 級對齊；最後一級合成
 // ---------------------------------------------------------------------------
-module screen #(parameter integer UW = 429)(
+module screen #(parameter integer UW = 431)(
     input  wire          clk,            // 像素時脈
     input  wire          rst,
     input  wire [UW-1:0] ui_in,
@@ -16,7 +17,7 @@ module screen #(parameter integer UW = 429)(
     output wire [9:0]    cam_x, cam_y,
     input  wire [23:0]   cam_rgb,        // 5 個時脈後
     output wire [16:0]   ink_addr,       // 320x240
-    input  wire [1:0]    draw_q,         // 2 個時脈後
+    input  wire [2:0]    draw_q,         // 2 個時脈後
     input  wire          calc_q,
     input  wire          cur_q,          // 正在畫的這一筆
     output reg  [23:0]   rgb,
@@ -50,7 +51,8 @@ module screen #(parameter integer UW = 429)(
         end
     end
     wire         mode, vis, pen, setup, undo_ok;
-    wire [1:0]   color, size, cur_c;                // cur_c = 暫存層那一筆的顏色 (0 = 橡皮擦)
+    wire [2:0]   color, cur_c;                      // cur_c = 暫存層那一筆的顏色 (0 = 橡皮擦)
+    wire [1:0]   size;
     wire [3:0]   hold_r, cell_id;
     wire [6:0]   prog;
     wire [9:0]   cur_x;
@@ -65,21 +67,24 @@ module screen #(parameter integer UW = 429)(
     wire        iok = (ha < H_VIS) && (ir < 9'd240);
     assign ink_addr = {1'b0, ir[7:0], 8'd0} + {3'd0, ir[7:0], 6'd0} + {8'd0, ha[9:1]};
     reg  [1:0]  iok_d;
-    wire [1:0]  iq = !iok_d[1] ? 2'd0 : cur_q ? (mode ? 2'd3 : cur_c) : mode ? {2{calc_q}} : draw_q;
-    reg  [1:0]  a_new, a_nx, a_cu, a_pv, b_nx, b_cu, b_pv;
+    wire [2:0]  iq = !iok_d[1] ? 3'd0 : cur_q ? (mode ? 3'd1 : cur_c) : mode ? {2'b00, calc_q} : draw_q;
+    reg  [2:0]  a_new, a_nx, a_cu, a_pv, b_nx, b_cu, b_pv;
     always @(posedge clk) begin
         iok_d <= {iok_d[0], iok};
         if (!hc[0]) a_new <= iq;
         else begin a_nx <= a_new; a_cu <= a_nx; a_pv <= a_cu; b_nx <= iq; b_cu <= b_nx; b_pv <= b_cu; end
     end
-    wire [1:0]  an = hc[0] ? a_nx : a_pv, bn = hc[0] ? b_nx : b_pv;    // 第 4 級 (奇偶與 hc 相同)
+    wire [2:0]  an = hc[0] ? a_nx : a_pv, bn = hc[0] ? b_nx : b_pv;    // 第 4 級 (奇偶與 hc 相同)
     wire [4:0]  wsum = ((a_cu != 0) ? 5'd9 : 5'd0) + ((an != 0) ? 5'd3 : 5'd0) +
                        ((b_cu != 0) ? 5'd3 : 5'd0) + ((bn != 0) ? 5'd1 : 5'd0);
     reg  [4:0]  ia5;
-    reg  [1:0]  ic5;
+    reg  [2:0]  ic5;
+    reg         rim5;                               // 1 = 黑色筆跡外圍的白邊，在暗的背景上也看得到
+    wire [2:0]  ic4 = (a_cu != 0) ? a_cu : (an != 0) ? an : (b_cu != 0) ? b_cu : bn;
     always @(posedge clk) begin
-        ia5 <= (wsum <= 5'd4) ? 5'd0 : (wsum >= 5'd12) ? 5'd16 : {wsum[3:0], 1'b0} - 5'd8;
-        ic5 <= (a_cu != 0) ? a_cu : (an != 0) ? an : (b_cu != 0) ? b_cu : bn;
+        rim5 <= (wsum < 5'd9);
+        ia5 <= (ic4 == 3'd7) ? 5'd16 : (wsum <= 5'd4) ? 5'd0 : (wsum >= 5'd12) ? 5'd16 : {wsum[3:0], 1'b0} - 5'd8;
+        ic5 <= ic4;
     end
 
     // ---------------------------------------------------------------- 第 1 級: 格號與格內座標
@@ -93,33 +98,39 @@ module screen #(parameter integer UW = 429)(
     endfunction
     wire        top0 = (vc < 10'd80), bot0 = (vc >= 10'd400) && (vc < 10'd480);
     wire [9:0]  hd0  = div80(hc);
+    wire        wide = mode || setup;                                   // 文字有 24 個半形格寬；否則只有最右邊 4 格
+    wire [9:0]  txl  = wide ? 10'd248 : 10'd568;
     reg         top1, bot1, key1, txt1;
     reg  [3:0]  cel1;
     reg  [6:0]  lx1, ly1;
     reg  [9:0]  tx1;
     always @(posedge clk) begin
         top1 <= top0; bot1 <= bot0;
-        key1 <= (top0 || (bot0 && hc < 10'd240)) && (hc < H_VIS) && !setup;
-        txt1 <= bot0 && (hc >= 10'd248) && (hc < 10'd632);
+        key1 <= (top0 || (bot0 && hc < (mode ? 10'd80 : 10'd560))) && (hc < H_VIS) && !setup;
+        txt1 <= bot0 && (hc >= txl) && (hc < 10'd632);
         cel1 <= {bot0, hd0[9:7]}; lx1 <= hd0[6:0];
         ly1  <= bot0 ? vc - 10'd400 : vc[6:0];
-        tx1  <= hc - 10'd248;
+        tx1  <= hc - txl;
     end
 
     // 按鍵上的字: 1 個或 2 個全形字
     function [13:0] label(input m, input [3:0] k);
         case ({m, k})
             {1'b0, 4'd0}: label = {BLANK, C_RED};      {1'b1, 4'd0}: label = {BLANK, F_ADD};
-            {1'b0, 4'd1}: label = {BLANK, C_GREEN};    {1'b1, 4'd1}: label = {BLANK, F_SUB};
-            {1'b0, 4'd2}: label = {BLANK, C_BLUE};     {1'b1, 4'd2}: label = {BLANK, F_MUL};
-            {1'b0, 4'd3}: label = {C_PI, C_XIANG};     {1'b1, 4'd3}: label = {BLANK, F_DIV};
-            {1'b0, 4'd4}: label = {BLANK, C_THIN};     {1'b1, 4'd4}: label = {BLANK, F_DOT};
-            {1'b0, 4'd5}: label = {BLANK, C_MID};      {1'b1, 4'd5}: label = {BLANK, F_EQ};
-            {1'b0, 4'd6}: label = {BLANK, C_THICK};    {1'b1, 4'd6}: label = {C_GE, C_TUI};
-            {1'b0, 4'd7}, {1'b1, 4'd7}: label = {C_CHU, C_QING};
+            {1'b0, 4'd1}: label = {BLANK, C_ORANGE};   {1'b1, 4'd1}: label = {BLANK, F_SUB};
+            {1'b0, 4'd2}: label = {BLANK, C_YELLOW};   {1'b1, 4'd2}: label = {BLANK, F_MUL};
+            {1'b0, 4'd3}: label = {BLANK, C_GREEN};    {1'b1, 4'd3}: label = {BLANK, F_DIV};
+            {1'b0, 4'd4}: label = {BLANK, C_BLUE};     {1'b1, 4'd4}: label = {BLANK, F_DOT};
+            {1'b0, 4'd5}: label = {BLANK, C_PURPLE};   {1'b1, 4'd5}: label = {BLANK, F_EQ};
+            {1'b0, 4'd6}: label = {BLANK, C_BLACK};    {1'b1, 4'd6}: label = {C_GE, C_TUI};
+            {1'b0, 4'd7}: label = {C_PI, C_XIANG};     {1'b1, 4'd7}: label = {C_CHU, C_QING};
             {1'b0, 4'd8}, {1'b1, 4'd8}: label = {C_SHI, C_MO};
             {1'b0, 4'd9}: label = {C_TU, C_CUN};
             {1'b0, 4'd10}: label = {C_YUAN, C_FU};
+            {1'b0, 4'd11}: label = {BLANK, C_THIN};
+            {1'b0, 4'd12}: label = {BLANK, C_MID};
+            {1'b0, 4'd13}: label = {BLANK, C_THICK};
+            {1'b0, 4'd14}: label = {C_CHU, C_QING};
             default:      label = {2{BLANK}};
         endcase
     endfunction
@@ -179,31 +190,37 @@ module screen #(parameter integer UW = 429)(
     end
 
     // ---------------------------------------------------------------- 第 4 級: 疊圖顏色
-    function [23:0] pcol(input [1:0] c);
+    function [23:0] pcol(input [2:0] c);
         case (c)
-            2'd0: pcol = 24'hFF3838; 2'd1: pcol = 24'h30F048;
-            2'd2: pcol = 24'h4890FF; default: pcol = 24'hFFFFFF;
+            3'd0: pcol = 24'hFF3838; 3'd1: pcol = 24'hFF9018; 3'd2: pcol = 24'hFFF030; 3'd3: pcol = 24'h30F048;
+            3'd4: pcol = 24'h4890FF; 3'd5: pcol = 24'hC860FF; 3'd6: pcol = 24'h000000; default: pcol = 24'hFFFFFF;
         endcase
     endfunction
     function [23:0] kcol(input m, input [3:0] k);                       // 按鍵底色
         case ({m, k})
             {1'b0, 4'd0}: kcol = 24'hC02828;
-            {1'b0, 4'd1}: kcol = 24'h188830;
-            {1'b0, 4'd2}: kcol = 24'h2858C8;
-            {1'b0, 4'd3}: kcol = 24'h707880;
-            {1'b0, 4'd4}, {1'b0, 4'd5}, {1'b0, 4'd6}: kcol = 24'h404858;
+            {1'b0, 4'd1}: kcol = 24'hC86008;
+            {1'b0, 4'd2}: kcol = 24'h988000;
+            {1'b0, 4'd3}: kcol = 24'h188830;
+            {1'b0, 4'd4}: kcol = 24'h2858C8;
+            {1'b0, 4'd5}: kcol = 24'h8030B0;
+            {1'b0, 4'd6}: kcol = 24'h000000;
+            {1'b0, 4'd7}: kcol = 24'h707880;
+            {1'b0, 4'd11}, {1'b0, 4'd12}, {1'b0, 4'd13}: kcol = 24'h404858;
             {1'b1, 4'd0}, {1'b1, 4'd1}, {1'b1, 4'd2}, {1'b1, 4'd3}: kcol = 24'h305890;
             {1'b1, 4'd4}: kcol = 24'h404858;
             {1'b1, 4'd5}: kcol = 24'hC07010;
-            {1'b0, 4'd7}, {1'b1, 4'd7}: kcol = 24'h803050;
+            {1'b0, 4'd14}, {1'b1, 4'd7}: kcol = 24'h803050;
             {1'b0, 4'd8}, {1'b1, 4'd8}: kcol = 24'h107070;
             {1'b0, 4'd10}: kcol = 24'h604088;
             default:      kcol = 24'h505868;
         endcase
     endfunction
-    wire        sel3 = !mode && ((cel3 == {2'b00, color}) || (cel3 == 4'd4 + {2'b00, size}));   // 目前筆色與粗細
+    wire        sel3 = !mode && ((cel3 == {1'b0, color}) || (cel3 == 4'd11 + {2'b00, size}));   // 目前筆色與粗細
     wire        hov3 = vis && (cel3 == cell_id);
-    wire        blk3 = mode && (cel3 == 4'd9 || cel3 == 4'd10);         // 算術模式沒有第 9、10 格
+    wire        blk3 = !mode && (cel3 == 4'd6);                         // 黑色按鍵: 平常也畫外框，才看得出邊緣
+    wire [23:0] bar3 = (!mode && (cel3 == 4'd1 || cel3 == 4'd2)) ? 24'h504000 : 24'hB08800;      // 停留進度，橙與黃的按鍵用深色
+    wire [23:0] pen4 = mode ? 24'hFFFFFF : (color == 3'd6) ? 24'h484848 : pcol(color);           // 游標的顏色，黑色用深灰代替
     wire        dim3 = (cel3 == 4'd10) && !undo_ok;                     // 沒有可以復原的筆劃: 變暗
     reg         ov4, ov5;                                               // 1 = 蓋掉底下的畫面
     reg         hol4, hol5;                                             // 1 = 提筆時的游標中心: 不畫筆跡，停在自己畫的線上也看得出是空心
@@ -213,18 +230,18 @@ module screen #(parameter integer UW = 429)(
         if (key3 || txt3) begin
             ov4 <= 1'b1;
             if (key3) begin
-                if (in3 && !blk3) begin
-                    oc4 <= (hov3 && fil3 && prog != 7'd0) ? 24'hB08800 : dim3 ? 24'h302840 : kcol(mode, cel3);
-                    if (edge3 && (sel3 || hov3)) oc4 <= hov3 ? 24'hFFE040 : 24'hFFFFFF;
+                if (in3) begin
+                    oc4 <= (hov3 && fil3 && prog != 7'd0) ? bar3 : dim3 ? 24'h302840 : kcol(mode, cel3);
+                    if (edge3 && (sel3 || hov3 || blk3)) oc4 <= hov3 ? 24'hFFE040 : sel3 ? 24'hFFFFFF : 24'h606870;
                     if (bit3) oc4 <= dim3 ? 24'h807890 : 24'hFFFFFF;
                 end
-            end else if (bit3) oc4 <= tl23 ? 24'hFFE060 : 24'hFFFFFF;
+            end else if (bit3) oc4 <= (tl23 || !wide) ? 24'hFFE060 : 24'hFFFFFF;
         end
         if (vis) begin                                                  // 游標
             if (ring3) begin ov4 <= 1'b1; oc4 <= 24'hFFFFFF; end
             else if (dark3) begin ov4 <= 1'b1; oc4 <= 24'h000000; end
-            else if (core3 && pen)   begin ov4 <= 1'b1; oc4 <= fill3 ? 24'h000000 : (mode ? 24'hFFFFFF : pcol(color)); end
-            else if (core3 && fill3) begin ov4 <= 1'b1; oc4 <= mode ? 24'hFFFFFF : pcol(color); end
+            else if (core3 && pen)   begin ov4 <= 1'b1; oc4 <= !fill3 ? pen4 : (!mode && color == 3'd6) ? 24'hFFFFFF : 24'h000000; end
+            else if (core3 && fill3) begin ov4 <= 1'b1; oc4 <= pen4; end
         end
         ov5 <= ov4; oc5 <= oc4;
         hol4 <= vis && core3 && !pen; hol5 <= hol4;
@@ -238,7 +255,7 @@ module screen #(parameter integer UW = 429)(
     end
     wire [23:0] cam = ns_s[1] ? 24'h101850 : cam_rgb;
     wire [23:0] bg  = (mode && !setup) ? {1'b0, cam[23:17], 1'b0, cam[15:9], 1'b0, cam[7:1]} : cam;   // 算術模式背景調暗
-    wire [23:0] ink = mode ? 24'hFFFFFF : pcol(ic5 - 2'd1);
+    wire [23:0] ink = (mode || ic5 == 3'd7 && rim5) ? 24'hFFFFFF : pcol(ic5 - 3'd1);
     wire [4:0]  al  = (setup || hol5) ? 5'd0 : ia5;
     function [7:0] mix(input [7:0] a, input [7:0] b, input [4:0] k);    // a*(1-k/16) + b*k/16
         reg [12:0] s;

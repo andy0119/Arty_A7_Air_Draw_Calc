@@ -38,15 +38,15 @@ module tb_ui;
 
     // ---- 收序列埠 (DIV = 4)
     integer fu; initial fu = $fopen("uart.hex", "w");
-    integer nrx = 0, nimg = 0, ndig = 0; reg [7:0] rb; reg [39:0] hd = 0; integer bi, ip = -1; reg [1:0] rx [0:76799];
+    integer nrx = 0, nimg = 0, ndig = 0; reg [7:0] rb; reg [39:0] hd = 0; integer bi, ip = -1; reg [2:0] rx [0:76799];
     always begin
         @(negedge txd); #60;
         for (bi = 0; bi < 8; bi = bi + 1) begin rb[bi] = txd; #40; end
         nrx = nrx + 1; hd = {hd[31:0], rb}; $fwrite(fu, "%02x\n", rb);
         if (ip >= 0) begin
-            for (bi = 0; bi < 4; bi = bi + 1) rx[ip*4 + bi] = rb[(3-bi)*2 +: 2];
-            ip = ip + 1; if (ip == 19200) begin nimg = nimg + 1; ip = -1; end
-        end else if (hd == {8'h55, 8'hAA, "IMG"}) ip = 0;
+            rx[ip*2] = rb[6:4]; rx[ip*2 + 1] = rb[2:0];
+            ip = ip + 1; if (ip == 38400) begin nimg = nimg + 1; ip = -1; end
+        end else if (hd == {8'h55, 8'hAA, "IMC"}) ip = 0;
         else if (hd == {8'h55, 8'hAA, "DIG"}) ndig = ndig + 1;
     end
 
@@ -62,8 +62,8 @@ module tb_ui;
         integer n; begin str = 0; for (n = 0; n < 24; n = n + 1) if (ch(t[n*8 +: 8]) != 0) str = {str[183:0], ch(t[n*8 +: 8])}; end
     endfunction
 
-    reg [1:0] keep [0:76799];
-    function [1:0] cv(input integer k); cv = dut.u_cur.mem[k] ? dut.dval : dut.u_doodle.mem[k]; endfunction      // 塗鴉畫布 + 還可以復原的那一筆
+    reg [2:0] keep [0:76799];
+    function [2:0] cv(input integer k); cv = dut.u_cur.mem[k] ? dut.dval : dut.u_doodle.mem[k]; endfunction      // 塗鴉畫布 + 還可以復原的那一筆
     reg [31:0] pl [0:65535]; integer p = 0, i, j, n, f, errors = 0, checks = 0;
     reg [191:0] e1, e2; reg [8*20-1:0] fn; integer lx = 320, ly = 240;
     task fail; errors = errors + 1; endtask
@@ -83,7 +83,7 @@ module tb_ui;
                     if (pl[p+5+i] != 0) e1 = {e1[183:0], pl[p+5+i][7:0]};
                     if (pl[p+29+i] != 0) e2 = {e2[183:0], pl[p+29+i][7:0]};
                 end
-                if (dut.mode !== pl[p+1][0] || dut.color !== pl[p+2][1:0] || dut.size !== pl[p+3][1:0] || dut.msg !== pl[p+4][2:0] ||
+                if (dut.mode !== pl[p+1][0] || dut.color !== pl[p+2][2:0] || dut.size !== pl[p+3][1:0] || dut.msg !== pl[p+4][2:0] ||
                     str(dut.expr) !== e1 || str(dut.ans) !== e2) begin
                     fail; $display("FAIL frame %0d: mode %0d color %0d size %0d msg %0d '%0s' '%0s', expected %0d %0d %0d %0d '%0s' '%0s'", frames,
                         dut.mode, dut.color, dut.size, dut.msg, str(dut.expr), str(dut.ans), pl[p+1], pl[p+2], pl[p+3], pl[p+4], e1, e2);
@@ -99,9 +99,9 @@ module tb_ui;
             end
             8: begin
                 checks = checks + 1; n = 0;
-                for (i = 0; i < 76800; i = i + 1) if (cv(i) == pl[p+1][1:0]) n = n + 1;
+                for (i = 0; i < 76800; i = i + 1) if (cv(i) == pl[p+1][2:0]) n = n + 1;
                 if (pl[p+2] == 0 ? (n != 0) : (n < pl[p+2])) begin fail; $display("FAIL frame %0d: colour %0d has %0d pixels, expected %0d", frames, pl[p+1], n, pl[p+2]);
-                    for (i = 0; i < 76800; i = i + 1) if (pl[p+2] == 0 && cv(i) == pl[p+1][1:0]) $write("(%0d,%0d) ", i % 320, i / 320); $write("\n"); end
+                    for (i = 0; i < 76800; i = i + 1) if (pl[p+2] == 0 && cv(i) == pl[p+1][2:0]) $write("(%0d,%0d) ", i % 320, i / 320); $write("\n"); end
                 else $display("ok   frame %0d: colour %0d has %0d pixels", frames, pl[p+1], n);
                 p = p + 3;
             end

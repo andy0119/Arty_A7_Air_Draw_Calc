@@ -109,7 +109,7 @@ module tb_top;
         chk("cursor x - expected", dut.cur_x - cx, -3, 3); chk("cursor y - expected", dut.cur_y - cy, -3, 3);
         // 游標底下先放一塊筆跡 (半徑 17 點)
         for (j = 0; j < 240; j = j + 1) for (i = 0; i < 320; i = i + 1)
-            if ((2*i - dut.cur_x) ** 2 + (2*j - dut.cur_y) ** 2 <= 289) dut.u_doodle.mem[j * 320 + i] = 2'd1;
+            if ((2*i - dut.cur_x) ** 2 + (2*j - dut.cur_y) ** 2 <= 289) dut.u_doodle.mem[j * 320 + i] = 3'd1;
         // 2. 顯示端直接跳到第 474 列 (不必等第一張空畫面)，從這次 vsync 收到下一次 vsync
         dut.u_scr.vc = 10'd474; dut.u_scr.va = 10'd474; dut.u_clk.on_pix = 1; dut.u_clk.on_ser = 1; on = 1;
         wait (dut.u_scr.vc == 10'd482); dut.u_clk.on_sys = 0;

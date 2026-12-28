@@ -192,7 +192,8 @@ module top #(
     // ------------------------------------------------------------------ 操作介面
     wire        mode, vis, pen, draw, st_end, st_drop, key_v, key_back, key_clr, save_req, recog_req, recog_last;
     wire        ink, body, eng_busy, calc_busy, saving, pend, fresh, armed, stuck, st_lead;
-    wire [1:0]  color, size;
+    wire [2:0]  color;
+    wire [1:0]  size;
     wire [2:0]  key;
     wire [3:0]  hold_r, cell_id;
     wire [6:0]  prog;
@@ -216,19 +217,19 @@ module top #(
     wire [8:0]  bx0, bx1, mx0, mx1;
     wire [7:0]  by0, by1, my0, my1;
     reg  [1:0]  tgt;                               // 寫入目標: bit0 塗鴉、bit1 算術 (重置時兩張都清)
-    reg  [1:0]  dval = 2'd0;                       // 這一筆的顏色: 1 紅 2 綠 3 藍，橡皮擦 = 0
+    reg  [2:0]  dval = 3'd0;                       // 這一筆的顏色: 1 紅 2 橙 3 黃 4 綠 5 藍 6 紫 7 黑，橡皮擦 = 0
     always @(posedge clk) begin
         if (rst)                    tgt <= 2'b11;
         else if (calc_clr)          tgt <= 2'b10;
         else if (doodle_clr)        tgt <= 2'b01;
         else if (draw && !eng_busy) tgt <= mode ? 2'b10 : 2'b01;
-        if (draw && !eng_busy) dval <= color + 2'd1;
+        if (draw && !eng_busy) dval <= color + 3'd1;
     end
 
     reg [3:0] rad;
     always @(*)
         if (mode)               rad = R_CALC;
-        else if (color == 2'd3) rad = (size == 2'd0) ? 4'd5 : (size == 2'd1) ? 4'd8 : 4'd12;   // 橡皮擦
+        else if (color == 3'd7) rad = (size == 2'd0) ? 4'd5 : (size == 2'd1) ? 4'd8 : 4'd12;   // 橡皮擦
         else                    rad = (size == 2'd0) ? 4'd1 : (size == 2'd1) ? 4'd2 : 4'd4;
 
     pen_draw u_pen (
@@ -243,10 +244,11 @@ module top #(
     ink_mem #(.W(1)) u_cur (
         .clka(clk), .wea(cur_we), .addra(cur_addr), .dina(cur_d), .douta(cur_qa),
         .clkb(clk_pix), .addrb(ink_addr), .doutb(cur_qb));
-    wire [1:0] dd_qa, dd_qb, ca_qa, ca_qb;         // 算術畫布: bit0 有筆跡，bit1 可能只是移到起筆點的路徑
-    ink_mem #(.W(2)) u_doodle (
+    wire [2:0] dd_qa, dd_qb;
+    wire [1:0] ca_qa, ca_qb;         // 算術畫布: bit0 有筆跡，bit1 可能只是移到起筆點的路徑
+    ink_mem #(.W(3)) u_doodle (
         .clka(clk), .wea(eng_we && tgt[0]), .addra(eng_busy ? eng_addr : dump_addr),
-        .dina(eng_we_clr ? 2'd0 : dval), .douta(dd_qa),
+        .dina(eng_we_clr ? 3'd0 : dval), .douta(dd_qa),
         .clkb(clk_pix), .addrb(ink_addr), .doutb(dd_qb));
     ink_mem #(.W(2)) u_calc_ink (
         .clka(clk), .wea(eng_we && tgt[1]), .addra(eng_busy ? eng_addr : rec_addr),
@@ -297,7 +299,7 @@ module top #(
         .expr(expr), .ans(ans), .empty(empty), .has_ans(has_ans), .msg(msg), .text(text));
 
     // ------------------------------------------------------------------ HDMI
-    localparam integer UW = 429;
+    localparam integer UW = 431;
     reg  [UW-1:0] ui_bus;
     wire          ui_req;
     (* ASYNC_REG = "TRUE" *) reg [2:0] req_s;
@@ -326,16 +328,26 @@ module top #(
                     .swap(HDMI_SWAP), .jb(jb));
 
     // ------------------------------------------------------------------ LED
-    reg [3:0] pwm = 4'd0;
-    always @(posedge clk) pwm <= pwm + 4'd1;
-    wire dim    = (pwm == 4'd0);                   // RGB LED 很亮，只開 1/16
+    reg [5:0] pwm = 6'd0;
+    always @(posedge clk) pwm <= pwm + 6'd1;
+    wire dim    = (pwm[3:0] == 4'd0);              // RGB LED 很亮，只開 1/16
+    wire faint  = (pwm[5:4] == 2'd0);              // 再暗 4 倍，混出橙色用
     wire cam_ok = init_done && (sccb_err == 8'd0) && (chip_id == 16'h5640);
     wire cam_no = !init_done && (id_tries >= 8'd4);
     reg [2:0] l0, l1, l2, l3;                      // {R, G, B}
     always @(posedge clk) begin
-        led <= setup ? (4'd1 << tcol) : mode ? last_digit : (4'd1 << color);
+        led <= setup ? (4'd1 << tcol) : mode ? last_digit : {1'b0, color} + 4'd1;
         l0  <= (cam_no || (init_done && (!cam_ok || no_sig))) ? 3'b100 : init_done ? 3'b010 : 3'b001;
-        l1  <= (mode || color == 2'd3) ? 3'b111 : (color == 2'd0) ? 3'b100 : (color == 2'd1) ? 3'b010 : 3'b001;
+        case (mode ? 3'd7 : color)
+            3'd0:    l1 <= 3'b100;
+            3'd1:    l1 <= {1'b1, faint, 1'b0};
+            3'd2:    l1 <= 3'b110;
+            3'd3:    l1 <= 3'b010;
+            3'd4:    l1 <= 3'b001;
+            3'd5:    l1 <= 3'b101;
+            3'd6:    l1 <= 3'b000;                 // 黑色 = 不亮
+            default: l1 <= 3'b111;
+        endcase
         l2  <= pen ? 3'b010 : vis ? 3'b001 : 3'b000;
         l3  <= saving ? 3'b111 : setup ? 3'b110 : mode ? 3'b011 : 3'b101;
     end

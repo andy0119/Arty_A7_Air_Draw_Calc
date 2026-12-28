@@ -93,4 +93,7 @@ localparam [6:0] C_DU = 7'd100;   // 度
 localparam [6:0] C_XIAN = 7'd101;   // 先
 localparam [6:0] C_KAI = 7'd102;   // 開
 localparam [6:0] C_ZAI = 7'd103;   // 再
+localparam [6:0] C_ORANGE = 7'd104;   // 橙
+localparam [6:0] C_PURPLE = 7'd105;   // 紫
+localparam [6:0] C_BLACK = 7'd106;   // 黑
 localparam [6:0] BLANK = 7'd127;

@@ -3,8 +3,8 @@
 // ui_ctrl : 游標、下筆 / 提筆、空中停留選取、模式切換
 //
 //  畫面 (320x240): 上工具列 y < 40，畫布 40..199，下工具列 y >= 200，每格寬 40
-//    上排 0..7  塗鴉: 紅 綠 藍 橡皮 細 中 粗 清除    算術: ＋ － × ÷ ． ＝ 退格 清除
-//    下排 8 = 模式，9 = 存圖，10 = 復原 (9、10 只有塗鴉模式)，15 = 不在按鈕上
+//    上排 0..7   塗鴉: 紅 橙 黃 綠 藍 紫 黑 橡皮      算術: ＋ － × ÷ ． ＝ 退格 清除
+//    下排 8..14  塗鴉: 模式 存圖 復原 細 中 粗 清除    算術: 只有 8 = 模式。15 = 不在按鈕上
 //  停留 0.5 秒選取 (模式與清除要 1 秒)；觸發後要離開格子才能再選
 //
 //  下筆方式
@@ -16,7 +16,8 @@
 //                        停住 0.4 秒就丟掉並重新下筆，和沒有不小心下筆時一樣。其他方向的直線可能是數字的一部分，
 //                        所以只做記號 (st_lead) 並繼續寫，由 digit_recog 比較有沒有那一段哪個比較像數字；
 //                        這時要停住 1 秒才提筆，讓剛移到起筆點的人來得及開始寫
-//                        畫到一半抖出畫布邊緣 12 點以內不算離開，筆劃不會中斷 (在按鈕上停 0.25 秒就算離開)
+//                        畫到一半抖出畫布邊緣 12 點以內不算離開，筆劃不會中斷，也不會選到按鈕
+//                        (在按鈕上停住 0.4 秒才算離開，還在移動就是還在畫)
 //    pen_btn = 1 (按鈕): 按住 BTN0 才畫，放開就提筆
 //  算術模式提筆後過 1 ~ 1.4 秒 -> recog_req，先試著辨識；沒把握可能是還沒寫完，再等 1 秒才下結論
 //  塗鴉模式畫完的一筆先留在暫存層 (pend = 1)，下一筆開始、存圖或換模式時才併入畫布，所以可以復原最後一筆
@@ -43,7 +44,7 @@ module ui_ctrl #(
     input  wire        body,           // 算術畫布上有沒做記號的筆跡
     // 狀態
     output reg         mode,           // 0 塗鴉, 1 算術
-    output reg  [1:0]  color,          // 0 紅 1 綠 2 藍 3 橡皮擦
+    output reg  [2:0]  color,          // 0 紅 1 橙 2 黃 3 綠 4 藍 5 紫 6 黑 7 橡皮擦
     output reg  [1:0]  size,           // 0 細 1 中 2 粗
     output reg         vis,
     output wire [9:0]  cur_x,
@@ -124,7 +125,8 @@ module ui_ctrl #(
     wire [7:0] cy = fy[10:3];
     reg  [10:0] dwell;                     // 在同一個按鈕上停了幾 ms
     wire in_top  = (cy < 8'd40), in_bot = (cy >= 8'd200);
-    wire in_edge = pen && (cy >= 8'd28) && (cy < 8'd212) && (dwell[10:8] == 3'd0);
+    reg  [8:0] edge_t;                     // 筆劃超出畫布、在按鈕上停住了幾 ms (移動很快或超過 STILL 點就重新算)
+    wire in_edge = pen && (cy >= 8'd28) && (cy < 8'd212) && (edge_t < 9'd384);
     wire in_cv   = vis && (!in_top && !in_bot || in_edge);
 
     // ---- 停留選取
@@ -133,19 +135,20 @@ module ui_ctrl #(
     always @(posedge clk)
         if (rst || !vis || setup)      cell_id <= 4'd15;
         else if (in_top)               cell_id <= {1'b0, col};
-        else if (in_bot && (col == 3'd0 || (col == 3'd1 || col == 3'd2) && !mode)) cell_id <= {1'b1, col};
+        else if (in_bot && (col == 3'd0 || !mode)) cell_id <= {1'b1, col};
         else                           cell_id <= 4'd15;
 
     reg  [3:0]  last_cell;
     reg         fired, sel;
-    wire        slow = (cell_id == 4'd8) || (cell_id == 4'd7);
+    wire [3:0]  c_clr = mode ? 4'd7 : 4'd14;              // 「清除」的格號
+    wire        slow = (cell_id == 4'd8) || (cell_id == c_clr);
     wire [10:0] need = slow ? 11'd1000 : 11'd500;
     assign prog = (fired || cell_id == 4'd15) ? 7'd0 : slow ? dwell[9:3] : dwell[8:2];
     always @(posedge clk) begin
         sel <= 1'b0;
         if (rst) begin last_cell <= 4'd15; dwell <= 11'd0; fired <= 1'b0; end
         else if (cell_id != last_cell) begin last_cell <= cell_id; dwell <= 11'd0; fired <= 1'b0; end
-        else if (ms && cell_id != 4'd15 && !fired && !lock) begin
+        else if (ms && cell_id != 4'd15 && !fired && !lock && !in_edge) begin
             if (dwell >= need - 11'd1) begin sel <= 1'b1; fired <= 1'b1; end
             else dwell <= dwell + 11'd1;
         end
@@ -156,15 +159,15 @@ module ui_ctrl #(
     reg  save_p, undo;
     always @(posedge clk) begin
         key_v <= 1'b0; key_back <= 1'b0; key_clr <= 1'b0; save_p <= 1'b0; undo <= 1'b0;
-        if (rst) begin mode <= 1'b0; color <= 2'd0; size <= 2'd1; key <= 3'd0; end
+        if (rst) begin mode <= 1'b0; color <= 3'd0; size <= 2'd1; key <= 3'd0; end
         else begin
             if (sel && last_cell == 4'd8 || b_act && press[3]) mode <= ~mode;
-            if (sel && last_cell == 4'd7 || b_act && press[2] && !saving) key_clr <= 1'b1;
+            if (sel && last_cell == c_clr || b_act && press[2] && !saving) key_clr <= 1'b1;
             if (!mode) begin
-                if (sel && last_cell < 4'd4)  color <= last_cell[1:0];
+                if (sel && last_cell < 4'd8)  color <= last_cell[2:0];
                 if (sel && last_cell == 4'd9)  save_p <= 1'b1;
                 if (sel && last_cell == 4'd10) undo   <= 1'b1;
-                if (sel && last_cell >= 4'd4 && last_cell <= 4'd6) size <= last_cell[1:0];
+                if (sel && last_cell >= 4'd11 && last_cell <= 4'd13) size <= last_cell[1:0] + 2'd1;     // 11, 12, 13 -> 0, 1, 2
                 else if (b_act && press[1])   size <= (size == 2'd2) ? 2'd0 : size + 2'd1;
             end else begin
                 if (sel && last_cell < 4'd6) begin
@@ -202,6 +205,9 @@ module ui_ctrl #(
         away_n <= ((mx > NEXT) || ({1'b0, my} > NEXT)) && mode && ink;
         upd2 <= upd && !press[0];
     end
+    always @(posedge clk)
+        if (rst || !pen || cell_id == 4'd15 || upd2 && (away || fast)) edge_t <= 9'd0;
+        else if (ms && edge_t < 9'd384)                                edge_t <= edge_t + 9'd1;
     assign fresh  = pen && first;
     assign hold_r = pen_btn ? 4'd0 : !pen ? hold[8:5] : first ? hold[10:7] : marked ? hold[10:7] + 4'd3 : hold[9:6];
     always @(posedge clk) begin

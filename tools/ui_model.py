@@ -31,8 +31,8 @@ class Model:
     def __init__(self):
         self.fx = self.ax = None                                # 游標 (1/4 像素)、停留基準點
         self.pen = self.first = self.nudge = self.moving = self.tried = self.just = self.steps = self.marked = 0
-        self.armed, self.cell, self.f = 1, 15, 0
-        self.hold = self.idle = self.dwell = 0.
+        self.armed, self.f = 1, 0
+        self.hold = self.idle = self.edge = 0.
         self.leads, self.canvas, self.line = [], [], []         # 可能只是移動路徑的線、寫好的筆畫、正在寫的這一筆
         self.expr, self.msg = '', 0
 
@@ -119,11 +119,9 @@ class Model:
         cx, cy = self.c = self.fx >> 3, self.fy >> 3
         top, bot = cy < 40, cy >= 200
         cell = cx // 40 if top else 8 if bot and cx < 40 else 15
-        if cell != self.cell:
-            self.cell, self.dwell = cell, 0.
-        if cell != 15:
-            self.dwell += FRAME
-        inside = not top and not bot or self.pen and 28 <= cy < 212 and self.dwell <= 256
+        still = self.pen and not fast and self.ax is not None and max(abs(cx - self.ax), abs(cy - self.ay)) <= STILL
+        self.edge = self.edge + FRAME if cell != 15 and still else 0.                      # 筆劃超出畫布、在按鈕上停住多久
+        inside = not top and not bot or self.pen and 28 <= cy < 212 and self.edge <= 384
 
         # 畫線: 離開下筆的位置才開始
         if self.pen:

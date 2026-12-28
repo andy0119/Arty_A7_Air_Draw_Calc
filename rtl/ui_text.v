@@ -1,7 +1,8 @@
 `timescale 1ns/1ps
 // ---------------------------------------------------------------------------
 // ui_text : 組成畫面下方的兩行文字 (各 24 個半形格，第 0 格在最低位)
-//   一般:   第 1 行 = 塗鴉模式 / 算式，第 2 行 = 答案、錯誤訊息或操作提示
+//   算術:   第 1 行 = 算式，第 2 行 = 答案、錯誤訊息或操作提示
+//   塗鴉:   下排放滿按鈕，只剩最右邊一格，所以兩行各 2 個字 (只用第 0..3 格)
 //   設定:   第 1 行 = 追蹤的顏色與門檻，第 2 行 = 對焦數值 (越大越清楚) 與晶片溫度
 // ---------------------------------------------------------------------------
 module ui_text (
@@ -29,18 +30,30 @@ module ui_text (
 
     // 大括號裡越右邊的字顯示在越左邊
     reg [191:0] hint, note, l1, l2;
+    reg [63:0]  tip;                                                                                           // 塗鴉模式的提示: 4 個全形字
     wire [6:0] tg = (tcol == 2'd0) ? C_RED : (tcol == 2'd1) ? C_GREEN : (tcol == 2'd2) ? C_BLUE : C_YELLOW;
     always @(posedge clk) begin
         if (no_sig)       hint <= {{12{SP}}, w(C_MIAN), w(C_HUA), w(C_JI), w(C_XIANG4), w(C_YOU), w(C_MEI)};   // 沒有相機畫面
         else if (!vis)    hint <= {{14{SP}}, w(C_BI), w(C_SE), w(C_DAO), w(C_BU), w(C_ZHAO)};                  // 找不到色筆
         else if (on_key)  hint <= {{14{SP}}, w(C_QU), w(C_XUAN), w(C_XIA), w(C_YI), w(C_TING)};                // 停一下選取
-        else if (mode && ink && !pen) hint <= {{14{SP}}, w(C_SHI2), w(C_BIAN), w(C_XIA), w(C_YI), w(C_DENG)}; // 等一下辨識
+        else if (ink && !pen) hint <= {{14{SP}}, w(C_SHI2), w(C_BIAN), w(C_XIA), w(C_YI), w(C_DENG)}; // 等一下辨識
         else if (pen_btn) hint <= {{12{SP}}, w(C_BI), w(C_XIA), w(C_NIU), w(C_AN), w(C_ZHU), w(C_AN)};         // 按住按鈕下筆
-        else if (fresh)   hint <= {{14{SP}}, w(mode ? C_XIE : C_HUA), w(C_HUI), w(C_JIU), w(C_DONG2), w(C_YI2)}; // 移動就會畫 / 寫
+        else if (fresh)   hint <= {{14{SP}}, w(C_XIE), w(C_HUI), w(C_JIU), w(C_DONG2), w(C_YI2)}; // 移動就會寫
         else if (pen)     hint <= {{14{SP}}, w(C_BI), w(C_TI), w(C_XIA), w(C_YI), w(C_TING)};                  // 停一下提筆
         else if (stuck)   hint <= {{10{SP}}, w(C_XIA), w(C_YI), w(C_TING), w(C_ZAI), w(C_KAI), w(C_YI2), w(C_XIAN)}; // 先移開再停一下
         else if (armed)   hint <= {{14{SP}}, w(C_BI), w(C_XIA), w(C_XIA), w(C_YI), w(C_TING)};                 // 停一下下筆
         else              hint <= {{10{SP}}, w(C_XIA), w(C_YI), w(C_TING), w(C_DIAN), w(C_QI3), w(C_DAO), w(C_YI2)}; // 移到起點停一下
+
+        if (saving)       tip <= {{2{SP}}, w(C_MID), w(C_SONG), w(C_CHUAN)};                                    // 傳送 / 中
+        else if (no_sig)  tip <= {w(C_JI), w(C_XIANG4), w(C_YOU), w(C_MEI)};                                   // 沒有 / 相機
+        else if (!vis)    tip <= {w(C_BI), w(C_DAO), w(C_BU), w(C_ZHAO)};                                      // 找不 / 到筆
+        else if (on_key)  tip <= {w(C_QU), w(C_XUAN), w(C_ZHU), w(C_TING)};                                    // 停住 / 選取
+        else if (pen_btn) tip <= {w(C_BI), w(C_XIA), w(C_NIU), w(C_AN)};                                       // 按鈕 / 下筆
+        else if (fresh)   tip <= {w(C_HUA), w(C_JIU), w(C_DONG2), w(C_YI2)};                                   // 移動 / 就畫
+        else if (pen)     tip <= {w(C_BI), w(C_TI), w(C_ZHU), w(C_TING)};                                      // 停住 / 提筆
+        else if (stuck)   tip <= {w(C_TING), w(C_ZAI), w(C_KAI), w(C_YI2)};                                    // 移開 / 再停
+        else if (armed)   tip <= {w(C_BI), w(C_XIA), w(C_ZHU), w(C_TING)};                                     // 停住 / 下筆
+        else              tip <= {w(C_DIAN), w(C_QI3), w(C_DAO), w(C_YI2)};                                    // 移到 / 起點
 
         case (msg)
             3'd1:    note <= {{11{SP}}, w(C_XIE), w(C_CHONG), w(C_QING2), SP, w(C_DONG), w(C_BU), w(C_KANX)};  // 看不懂 請重寫
@@ -50,11 +63,12 @@ module ui_text (
             default: note <= {{16{SP}}, w(C_DA4), w(C_TAI), w(C_AN2), w(C_DA)};                                // 答案太大
         endcase
 
-        l1 <= (mode && !empty) ? expr :
-              {{16{SP}}, w(C_SHI), w(C_MO), mode ? {w(C_SHU), w(C_SUAN)} : {w(C_YA), w(C_TU2)}};               // 算術模式 / 塗鴉模式
-        l2 <= saving                 ? {{18{SP}}, w(C_MID), w(C_SONG), w(C_CHUAN)} :                           // 傳送中
-              (mode && msg != 3'd0)  ? note :
-              (mode && has_ans)      ? ans : hint;
+        l1 <= (!mode) ? {{20{SP}}, tip[31:0]} : !empty ? expr :
+              {{16{SP}}, w(C_SHI), w(C_MO), w(C_SHU), w(C_SUAN)};                                              // 算術模式
+        l2 <= !mode       ? {{20{SP}}, tip[63:32]} :
+              saving      ? {{18{SP}}, w(C_MID), w(C_SONG), w(C_CHUAN)} :                                      // 傳送中
+              msg != 3'd0 ? note :
+              has_ans     ? ans : hint;
         if (setup) begin
             l1 <= {{10{SP}}, d(th_bcd[3:0]), d(th_bcd[7:4]), d(th_bcd[11:8]), w(C_KAN), w(C_MEN), SP,
                    w(tg), w(C_ZONG), w(C_ZHUI)};                                                               // 追蹤綠 門檻096

@@ -8,19 +8,19 @@
 module tb_demo;
     reg pclk = 0, cpix = 0; always #6 cpix = ~cpix;
     reg rst = 1;
-    reg [15:0] img [0:307199]; reg [31:0] rg [0:1]; reg [428:0] st [0:0];
+    reg [15:0] img [0:307199]; reg [31:0] rg [0:1]; reg [430:0] st [0:0];
 
     reg v = 0; reg [15:0] pd = 0; reg [10:0] px = 0, py = 0;
     wire [9:0] cam_x, cam_y; wire [23:0] cam_rgb;
     cam_fb u_fb (.pclk(pclk), .s1_valid(v), .s1_pix(pd), .s1_x(px), .s1_y(py), .s1_match(1'b0), .s1_ign(1'b0),
         .overlay(1'b0), .flip_x(1'b0), .flip_y(1'b0), .clk_pix(cpix), .rx(cam_x), .ry(cam_y), .rgb(cam_rgb));
 
-    wire [16:0] ia; wire [1:0] dq; wire cq, uq;
-    ink_mem #(.W(2)) u_d (.clka(1'b0), .wea(1'b0), .addra(17'd0), .dina(2'd0), .douta(), .clkb(cpix), .addrb(ia), .doutb(dq));
+    wire [16:0] ia; wire [2:0] dq; wire cq, uq;
+    ink_mem #(.W(3)) u_d (.clka(1'b0), .wea(1'b0), .addra(17'd0), .dina(3'd0), .douta(), .clkb(cpix), .addrb(ia), .doutb(dq));
     ink_mem #(.W(1)) u_c (.clka(1'b0), .wea(1'b0), .addra(17'd0), .dina(1'b0), .douta(), .clkb(cpix), .addrb(ia), .doutb(cq));
     ink_mem #(.W(1)) u_u (.clka(1'b0), .wea(1'b0), .addra(17'd0), .dina(1'b0), .douta(), .clkb(cpix), .addrb(ia), .doutb(uq));
 
-    reg [428:0] ui = 0; wire [23:0] rgb; wire de, hs, vs, req;
+    reg [430:0] ui = 0; wire [23:0] rgb; wire de, hs, vs, req;
     screen u_scr (.clk(cpix), .rst(rst), .ui_in(ui), .ui_req(req), .no_sig(1'b0),
         .cam_x(cam_x), .cam_y(cam_y), .cam_rgb(cam_rgb), .ink_addr(ia), .draw_q(dq), .calc_q(cq), .cur_q(uq),
         .rgb(rgb), .de(de), .hs(hs), .vs(vs));
@@ -33,7 +33,7 @@ module tb_demo;
             $sformat(fn, "cam_%0d.hex", k); $readmemh(fn, img);
             $sformat(fn, "state_%0d.hex", k); $readmemh(fn, st);
             $sformat(fn, "cur_%0d.hex", k); $readmemh(fn, u_u.mem);
-            $sformat(fn, "ink_%0d.hex", k); if (st[0][425]) $readmemh(fn, u_c.mem); else $readmemh(fn, u_d.mem);
+            $sformat(fn, "ink_%0d.hex", k); if (st[0][426]) $readmemh(fn, u_c.mem); else $readmemh(fn, u_d.mem);
             ui = st[0];
             for (h = 0; h < 307200; h = h + 1) begin
                 v = 1; pd = img[h]; px = h % 640; py = h / 640; #0.1 pclk = 1; #0.1 pclk = 0;

@@ -23,7 +23,7 @@ import train_digits as T
 ID = {m[0]: int(m[1]) for m in re.findall(r"\[6:0\] (\w+) = 7'd(\d+)", open(os.path.join(R.ROOT, 'rtl', 'glyph_ids.vh'), encoding='utf-8').read())}
 HALF = {'+': 'H_ADD', '-': 'H_SUB', '*': 'H_MUL', '/': 'H_DIV', '=': 'H_EQ', '.': 'H_DOT'}
 KEYS = ['mode', 'setup', 'color', 'size', 'pen', 'hold', 'cell', 'prog', 'has_ans', 'msg', 'empty', 'no_sig']
-RED, GREEN, BLUE, CALC = 1, 2, 3, 4                     # CALC = 算術畫布
+RED, ORANGE, YELLOW, GREEN, BLUE, PURPLE, BLACK, CALC = range(1, 9)     # CALC = 算術畫布
 
 
 def line(p, step=8, curved=True):
@@ -39,14 +39,17 @@ def ring(x, y, r, n=9, a0=0):
 
 
 def drawing():
-    """房子、草地、花，最後一筆是還沒畫完的愛心"""
+    """房子、草地、花、太陽、小鳥，最後一筆是還沒畫完的愛心"""
     t = np.linspace(0, 2 * np.pi, 15)
     heart = np.stack([236 + 24 * np.sin(t)**3, 84 - 1.5 * (13 * np.cos(t) - 5 * np.cos(2 * t) - 2 * np.cos(3 * t) - np.cos(4 * t))], 1)
     return [(BLUE, 2, line([(26, 128), (26, 184), (92, 184), (92, 128)], curved=False)), (BLUE, 2, line([(50, 184), (50, 156), (68, 156), (68, 184)], curved=False)),
             (RED, 2, line([(16, 132), (59, 96), (102, 132), (16, 132)], curved=False)),
             (GREEN, 2, line([(8, 192), (40, 188), (80, 193), (120, 189), (160, 193), (200, 189), (240, 193), (280, 188), (312, 192)])),
-            (GREEN, 2, line([(268, 190), (266, 170), (268, 150)])), (RED, 2, ring(268, 138, 13)), (RED, 2, ring(268, 138, 5)),
-            (GREEN, 2, line([(267, 176), (278, 166), (288, 166), (280, 176), (267, 178)])), (RED, 2, line(heart[:13]))]
+            (GREEN, 2, line([(268, 190), (266, 170), (268, 150)])), (PURPLE, 2, ring(268, 138, 13)), (ORANGE, 2, ring(268, 138, 5)),
+            (GREEN, 2, line([(267, 176), (278, 166), (288, 166), (280, 176), (267, 178)])),
+            (YELLOW, 4, ring(34, 66, 9)), *[(ORANGE, 2, line([(34 + 17 * np.cos(a), 66 + 17 * np.sin(a)), (34 + 23 * np.cos(a), 66 + 23 * np.sin(a))], 3, False)) for a in np.arange(8) * np.pi / 4],
+            (BLACK, 2, line([(84, 66), (92, 58), (100, 66), (108, 58), (116, 66)], 3)), (BLACK, 1, line([(104, 84), (110, 78), (116, 84), (122, 78), (128, 84)], 3)),
+            (RED, 2, line(heart[:13]))]
 
 
 THREE = [(CALC, 5, line([(206, 70), (236, 60), (256, 76), (246, 96), (226, 104), (254, 112), (262, 136), (240, 156), (206, 148)]))]

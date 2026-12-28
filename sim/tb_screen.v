@@ -25,12 +25,12 @@ module tb_screen;
         .overlay(sc[1][0]), .flip_x(1'b0), .flip_y(1'b0), .clk_pix(cpix), .rx(cam_x), .ry(cam_y), .rgb(cam_rgb));
 
     // ---- 筆刷與畫布
-    reg start = 0; reg [8:0] x0, x1; reg [7:0] y0, y1; reg [3:0] r; reg [1:0] val; reg tc;
-    reg com = 0; wire busy, we, wc, uwe, ud, uq, cur_q; wire [16:0] ea, ia, ua; wire [1:0] dq; wire cq;
+    reg start = 0; reg [8:0] x0, x1; reg [7:0] y0, y1; reg [3:0] r; reg [2:0] val; reg tc;
+    reg com = 0; wire busy, we, wc, uwe, ud, uq, cur_q; wire [16:0] ea, ia, ua; wire [2:0] dq; wire cq;
     pen_draw u_pen (.clk(clk), .rst(rst), .start(start), .x0(x0), .x1(x1), .y0(y0), .y1(y1), .r(r), .commit(com), .lead(1'b0), .cancel(1'b0), .clr_req(1'b0),
         .track(1'b0), .busy(busy), .cur_we(uwe), .cur_d(ud), .cur_a(ua), .cur_q(uq), .cv_we(we), .cv_clr(wc), .cv_a(ea), .ink(), .bx0(), .bx1(), .by0(), .by1());
     ink_mem #(.W(1)) u_u (.clka(clk), .wea(uwe), .addra(ua), .dina(ud), .douta(uq), .clkb(cpix), .addrb(ia), .doutb(cur_q));
-    ink_mem #(.W(2)) u_d (.clka(clk), .wea(we && (!tc || wc)), .addra(ea), .dina(wc ? 2'd0 : val), .douta(), .clkb(cpix), .addrb(ia), .doutb(dq));
+    ink_mem #(.W(3)) u_d (.clka(clk), .wea(we && (!tc || wc)), .addra(ea), .dina(wc ? 3'd0 : val), .douta(), .clkb(cpix), .addrb(ia), .doutb(dq));
     ink_mem #(.W(1)) u_c (.clka(clk), .wea(we && (tc || wc)),  .addra(ea), .dina(~wc), .douta(), .clkb(cpix), .addrb(ia), .doutb(cq));
 
     // ---- 介面與畫面
@@ -39,11 +39,11 @@ module tb_screen;
     ui_text u_txt (.clk(clk), .mode(sc[0][0]), .setup(sc[1][0]), .saving(1'b0), .no_sig(sc[11][0]), .vis(rv), .pen(sc[4][0]), .fresh(sc[61][0]), .armed(~sc[62][0]), .stuck(sc[63][0]), .ink(1'b0), .pen_btn(1'b0),
         .on_key(sc[6][3:0] != 4'd15), .tcol(2'd1), .th_bcd(12'h096), .focus_bcd(16'h1234), .temp_bcd(8'h42), .expr(ex), .ans(an),
         .empty(sc[10][0]), .has_ans(sc[8][0]), .msg(sc[9][2:0]), .text(text));
-    wire req; reg [2:0] rq = 0; reg [428:0] ui = 0;
+    wire req; reg [2:0] rq = 0; reg [430:0] ui = 0;
     always @(posedge clk) begin
         rq <= {rq[1:0], req};
         if (rq[2] ^ rq[1])
-            ui <= {sc[60][0], val, sc[0][0], sc[1][0], sc[2][1:0], sc[3][1:0], rv, sc[4][0], sc[5][3:0], sc[6][3:0], sc[7][6:0], cx2[10:1], cy2[9:1], text};
+            ui <= {sc[60][0], val, sc[0][0], sc[1][0], sc[2][2:0], sc[3][1:0], rv, sc[4][0], sc[5][3:0], sc[6][3:0], sc[7][6:0], cx2[10:1], cy2[9:1], text};
     end
     wire [23:0] rgb; wire de, hs, vs;
     screen u_scr (.clk(cpix), .rst(rst), .ui_in(ui), .ui_req(req), .no_sig(sc[11][0]),

@@ -55,9 +55,9 @@ def png_check(d):
         return out + '\nFAIL receive.py'
     c = open(png[0], 'rb').read()
     rgb = zlib.decompress(c[c.index(b'IDAT') + 4:c.index(b'IEND') - 8])
-    img = b[b.index(b'\x55\xaaIMG') + 5:]
-    cv = [[img[(y * 320 + x) // 4] >> (6 - 2 * (x % 4)) & 3 for x in range(320)] for y in range(40, 200)]
-    color = [(255, 255, 255), (230, 30, 30), (20, 160, 40), (40, 90, 230)]
+    img = b[b.index(b'\x55\xaaIMC') + 5:]
+    cv = [[img[(y * 320 + x) // 2] >> (4 - 4 * (x % 2)) & 7 for x in range(320)] for y in range(40, 200)]
+    color = [(255, 255, 255), (230, 30, 30), (245, 125, 10), (250, 205, 0), (20, 160, 40), (40, 90, 230), (150, 50, 200), (0, 0, 0)]
     bad = 0
     for y in range(1, 159):                                     # 邊緣會磨平，所以只比對周圍一圈都同色的點
         for x in range(1, 319):
@@ -98,6 +98,7 @@ TESTS = {
     'ui_btn': (ui('btn', 1, 1), '空中操作: 按 BTN0 下筆，線條不會自動丟掉'),
     'ui_edit': (ui('edit'), '空中操作: 小數點、退格、除以 0、清除'),
     'ui_doodle': (ui('doodle'), '空中操作: 選色、粗細、畫圖、橡皮擦、路過不留線'),
+    'ui_colors': (ui('colors'), '空中操作: 七種顏色與三種粗細、清除'),
     'ui_undo': (ui('undo'), '空中操作: 復原最後一筆 (包含橡皮擦)'),
     'ui_save': (dict(ui('save'), post=png_check), '存圖: 傳出的圖和畫布相同、電腦端轉成 PNG，途中不能清除'),
 }

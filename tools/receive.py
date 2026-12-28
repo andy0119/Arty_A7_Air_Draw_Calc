@@ -21,7 +21,9 @@ import numpy as np
 
 ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
 W, H = 320, 240
-PALETTE = np.array([(255, 255, 255), (230, 30, 30), (20, 160, 40), (40, 90, 230)], np.uint8)   # 空白 紅 綠 藍
+PALETTE = np.array([(255, 255, 255), (230, 30, 30), (245, 125, 10), (250, 205, 0),
+                    (20, 160, 40), (40, 90, 230), (150, 50, 200), (0, 0, 0)], np.uint8)   # 空白 紅 橙 黃 綠 藍 紫 黑
+OLD = np.array([0, 1, 4, 5])                                                  # 舊版只有 空白 紅 綠 藍
 
 
 def write_png(path, rgb):
@@ -35,9 +37,10 @@ def write_png(path, rgb):
 
 
 def decode_drawing(data):
-    """19200 bytes -> 640x1280x3 影像 (只留畫布區 y = 40..199，放大 4 倍並把鋸齒磨平)"""
+    """畫布 (38400 bytes 每點 4 bit，或舊版的 19200 bytes 每點 2 bit) -> 640x1280x3 影像 (只留畫布區 y = 40..199，放大 4 倍並把鋸齒磨平)"""
     b = np.frombuffer(data, np.uint8)
-    px = np.stack([(b >> s) & 3 for s in (6, 4, 2, 0)], 1).reshape(H, W)[40:200]
+    px = np.stack([b >> 4 & 7, b & 7], 1) if len(b) == 38400 else OLD[np.stack([(b >> s) & 3 for s in (6, 4, 2, 0)], 1)]
+    px = px.reshape(H, W)[40:200]
 
     def smooth(m, axis):                                # 沿一個方向模糊 (1 4 6 4 1)，再線性內插放大 4 倍
         n = m.shape[axis]
@@ -47,20 +50,21 @@ def decode_drawing(data):
         f = (t - i).reshape((-1, 1) if axis == 0 else (1, -1))
         return m.take(i, axis) * (1 - f) + m.take(i + 1, axis) * f
 
-    w = np.stack([smooth(smooth((px == c).astype(float), 0), 1) for c in range(4)], 2) ** 6      # 每種顏色的比重
+    w = np.stack([smooth(smooth((px == c).astype(float), 0), 1) for c in range(8)], 2) ** 6      # 每種顏色的比重
     return (w @ PALETTE.astype(float) / w.sum(2, keepdims=True)).round().astype(np.uint8)
 
 
 def packets(read):
-    """從位元組來源取出封包: ('IMG', 19200 bytes) 或 ('DIG', 401 bytes)"""
+    """從位元組來源取出封包: ('IMC', 38400 bytes)、舊版的 ('IMG', 19200 bytes) 或 ('DIG', 401 bytes)"""
     buf = b''
     while True:
         c = read(1)
         if not c:
             return
         buf = (buf + c)[-5:]
-        if buf[:2] == b'\x55\xaa' and buf[2:] in (b'IMG', b'DIG'):
-            kind, n = buf[2:].decode(), 19200 if buf[2:] == b'IMG' else 401
+        if buf[:2] == b'\x55\xaa' and buf[2:] in (b'IMC', b'IMG', b'DIG'):
+            kind = buf[2:].decode()
+            n = {'IMC': 38400, 'IMG': 19200, 'DIG': 401}[kind]
             data = b''
             while len(data) < n:
                 c = read(n - len(data))
@@ -98,7 +102,7 @@ def main():
     with src as port:
         try:
             for kind, data in packets(port.read):
-                if kind == 'IMG':
+                if kind != 'DIG':
                     count += 1
                     os.makedirs(a.out, exist_ok=True)
                     path = os.path.join(a.out, time.strftime('drawing_%Y%m%d_%H%M%S') + f'_{count}.png')
