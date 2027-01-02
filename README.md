@@ -90,25 +90,15 @@ flowchart LR
 
 ## 3. 燒錄
 
-在檔案總管打開專案資料夾，在路徑列輸入 `powershell` 再按 Enter，然後執行下面的指令。Vivado 裝在別的位置時，把開頭的路徑換成自己的。
+把電路寫進板子上的 Flash，以後插電就會自動執行，不用電腦。
 
-**先試試看：直接燒進 FPGA**（斷電後消失）
+1. 打開 Vivado，在上方的選單選 **Tools → Run Tcl Script...**。
+2. 選專案資料夾裡的 `scripts/program_flash.tcl`，就會開始寫入。要等幾分鐘，中途不要拔 USB 線。
+3. 下方的 **Tcl Console** 出現 `FLASH_OK` 就是成功。
 
-```powershell
-& "C:\AMDDesignTools\2025.2\Vivado\bin\vivado.bat" -mode batch -source scripts/program.tcl
-```
+這會蓋掉 Flash 原本的內容，而且板子上的 **JP1（MODE）** 要插著，才會從 Flash 啟動。
 
-看到 `PROGRAM_OK` 就是成功。
-
-**固定下來：寫進板子上的 Flash**（以後插電就會自動執行，不用電腦）
-
-```powershell
-& "C:\AMDDesignTools\2025.2\Vivado\bin\vivado.bat" -mode batch -source scripts/program_flash.tcl
-```
-
-看到 `FLASH_OK` 就是成功。這會蓋掉 Flash 原本的內容，而且板子上的 **JP1（MODE）** 要插著，才會從 Flash 啟動。
-
-自己編譯過的話（`build/` 裡有 .bit）會燒自己編的，否則燒 `bitstream/` 裡附的，執行時會印出用的是哪一個。習慣用圖形介面的話，也可以在 Vivado 的 Hardware Manager 選 Open Target → Auto Connect → Program Device，檔案選 `bitstream/air_draw_calc.bit`。
+自己編譯過的話（`build/` 裡有 .bit）會燒自己編的，否則燒 `bitstream/` 裡附的，執行時會印出用的是哪一個。
 
 燒錄後螢幕會出現相機畫面，RGB 燈 **LD0** 從藍色變成**綠色**，就是正常。
 
@@ -273,7 +263,7 @@ flowchart LR
 
 ## 10. 把塗鴉存到電腦（選用）
 
-板子只是把圖從 USB 線送出去，電腦要有程式在接收，圖才會存下來。先安裝 Python，再執行 `pip install pyserial numpy`，然後選一種方式：
+板子只是把圖從 USB 線送出去，電腦要有程式在接收，圖才會存下來。先安裝 Python，再用檔案總管打開專案資料夾，在路徑列輸入 `powershell` 按 Enter，執行 `pip install pyserial numpy`，然後選一種方式：
 
 **自動接收（建議）**：在專案資料夾執行一次，以後登入 Windows 就會自動在背景等板子，拔掉 USB 再插回來也會繼續接收。
 
@@ -302,7 +292,7 @@ powershell -ExecutionPolicy Bypass -File tools/autostart.ps1
 
 直接拔掉 micro-USB 就可以。相機和 HDMI 模組要在斷電後才能拔。
 
-圖和算式斷電後會消失，要留著的圖先存到電腦。沒有寫進 Flash 的話，下次要重新燒錄。
+圖和算式斷電後會消失，要留著的圖先存到電腦。
 
 ## 12. 問題排除
 
@@ -311,7 +301,7 @@ powershell -ExecutionPolicy Bypass -File tools/autostart.ps1
 | 狀況 | 處理方式 |
 |---|---|
 | 燒錄時出現 `NO_BOARD` | 找不到板子。換一條能傳資料的 USB 線，並關掉其他正在使用板子的 Vivado |
-| 寫 Flash 時失敗 | 看板子上 Flash 晶片的字樣。是 MT25QL128 時，在指令最後加上 `-tclargs mt25ql128-spi-x1_x2_x4` |
+| 寫 Flash 時失敗 | 看板子上 Flash 晶片的字樣。是 MT25QL128 時，先在 Tcl Console 輸入 `set argv mt25ql128-spi-x1_x2_x4` 按 Enter，再照[第 3 節](#3-燒錄)做一次 |
 | 螢幕沒有畫面 | 確認 HDMI 模組插在 JB、螢幕切到正確的輸入來源，再按住 RESET 半秒 |
 | LD0 亮紅燈 | 斷電後把相機模組重新插好，再上電 |
 | 游標跳到別的東西上 | 在設定模式提高門檻，或換一種筆尖顏色 |
